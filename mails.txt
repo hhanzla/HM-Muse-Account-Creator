@@ -2,7 +2,9 @@
 # The webpage defaults to the next UNUSED ones from this list.
 # muse1–muse7 + muse12–muse14 are already sale accounts / used; the
 # runner skips any mail that already has a "created" row in
-# data/results.json, so re-running never reuses a mail.
+# data/results.json, so re-running never reuses a mail. The sale
+# accounts are ALSO excluded by SALE_ACCOUNT_MAILS in lib/results.js,
+# so the webpage never offers them and a batch naming one is refused.
 muse1vtjo@devlink.bond
 muse2sjim@myyportfolio.cyou
 muse3jnss@sideproject.cyou

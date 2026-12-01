@@ -190,6 +190,14 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 400, { error: "Already created — pick fresh mails: " + already.join(", ") });
         return;
       }
+      // Refuse the 10 sale accounts — they already have Muse accounts
+      // and must never be creation targets (2026-12-01: muse14 was
+      // offered in a batch because it had no results row).
+      const sale = mails.filter((m) => resultsLib.isSaleAccount(m));
+      if (sale.length) {
+        sendJson(res, 400, { error: "Sale accounts — they already have Muse accounts, pick fresh mails instead: " + sale.join(", ") });
+        return;
+      }
       // Gap after each account (seconds, from the form). 0/0 = no gap.
       // A missing field falls back to the .env CREATE_GAP values.
       const gapMin = parseGapSec(data && data.gapMinSec);

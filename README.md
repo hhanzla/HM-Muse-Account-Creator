@@ -156,7 +156,14 @@ file-level:
   muse.ai at all, so the first live run on the laptop is the real
   test. Every failure logs exactly what the page looked like
   (URL, inputs, buttons — never values), so the flow can be fixed
-  from the log.
+  from the log. (2026-12-01 fix: the signup submit used to click the
+  header "Log in" button instead of the form's Continue button, so
+  the code entry never appeared — submits now use the form's own
+  submit button, poll for the code entry for up to 20s, and press
+  Enter once as a retry.)
+- The 10 sale accounts (muse1–7 + muse12–14) are never creation
+  targets: the webpage never offers them and a batch naming one is
+  refused with a 400.
 - The **email-change step in Settings is the least proven part** —
   its UI has never been seen. If it cannot find the email field it
   degrades to `created_needs_email_change` instead of failing the
