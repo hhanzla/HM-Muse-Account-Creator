@@ -149,9 +149,8 @@ test("classifyCreationPage: existing account (retry with a Gmail that already ha
   // Hanzla, 1 Dec 2026, from his own manual logins: after the OTP,
   // no profile form — the page says the account already exists /
   // is already linked to a Meta profile, with Continue + Create new
-  // account buttons. No screenshot exists, so the wording is his
-  // description — the detection requires "already" + "account" plus
-  // BOTH button labels.
+  // account buttons. The REAL screenshot wording is covered by the
+  // next test; this one keeps the "already" variants working.
   const text =
     "An account already exists for this email. This account is already linked to a Meta profile. Continue to use this account, or create a new account.";
   assert.equal(classifyCreationPage({ url: "https://muse.ai/", title: "", text }).state, "existing_account");
@@ -163,6 +162,47 @@ test("classifyCreationPage: existing account (retry with a Gmail that already ha
   assert.equal(
     classifyCreationPage({ url: "https://muse.ai/", title: "", text: "This account is already linked. Continue or create a new account." }).state,
     "existing_account"
+  );
+});
+
+test("classifyCreationPage: existing account — the REAL screen (screenshot, 1 Dec 2026 19:17 PKT)", () => {
+  // The f63b041 detector missed this live: the run polled "unknown"
+  // for 30s and failed while this screen was showing. The page NEVER
+  // says "already" — it says "existing account" — and "Create new
+  // account" is a link, not a button, so detection is on page text.
+  const text = [
+    "Continue with your Meta Account",
+    "We found a Meta Account associated with your info. You can use Muse with your existing account, or create a new one instead.",
+    "hanzlahorror@gmail.com",
+    "1 profile will have access to Muse",
+    "Continue",
+    "Create new account",
+  ].join("\n");
+  const r = classifyCreationPage({ url: "https://muse.ai/", title: "Muse — Your Personal AI Agent", text });
+  assert.equal(r.state, "existing_account");
+});
+
+test("classifyCreationPage: existing account needs ALL THREE signals", () => {
+  // "existing account" + Continue, but no Create-new-account link → not the screen.
+  assert.notEqual(
+    classifyCreationPage({ url: "https://muse.ai/", title: "", text: "You can use Muse with your existing account. Continue" }).state,
+    "existing_account"
+  );
+  // "existing account" + Create new account, but no Continue → not the screen.
+  assert.notEqual(
+    classifyCreationPage({ url: "https://muse.ai/", title: "", text: "You can use Muse with your existing account, or create a new account." }).state,
+    "existing_account"
+  );
+  // A login page that mentions "existing account" but has no
+  // Create-new-account link is a login page, not the screen.
+  assert.equal(
+    classifyCreationPage({ url: "https://muse.ai/", title: "", text: "Log in to Muse to continue. Log in to your existing account. Continue with Google." }).state,
+    "login"
+  );
+  // A plain login page (Continue button, no "existing account" text) is a login page.
+  assert.equal(
+    classifyCreationPage({ url: "https://muse.ai/", title: "", text: "Log in to Muse to continue. Continue with Google." }).state,
+    "login"
   );
 });
 

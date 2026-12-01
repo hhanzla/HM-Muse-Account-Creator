@@ -65,6 +65,27 @@ test("waitForOtp: caps at maxMs with a plain error", async () => {
   );
 });
 
+test("waitForOtp: the default poll interval is 5s (not 10s)", async () => {
+  // Real timers, loose bounds — the only way to prove the default.
+  // (2026-12-01: the 19:17 run took 11s from "Fetching OTP" to
+  // "OTP found"; Gmail delivery dominates, but a 10s poll added up
+  // to 10s of pure waiting after the mail landed.)
+  let calls = 0;
+  const at = [];
+  const found = await waitForOtp(
+    async () => {
+      at.push(Date.now());
+      return ++calls >= 2 ? { code: "123456" } : null;
+    },
+    new Date(),
+    { onLog: () => {} }
+  );
+  assert.equal(found.code, "123456");
+  const gap = at[1] - at[0];
+  assert.ok(gap >= 4000, "second poll ~5s after the first, not at once: " + gap + "ms");
+  assert.ok(gap < 9000, "second poll ~5s after the first, not 10s: " + gap + "ms");
+});
+
 test("waitForOtp: a lookup error is logged and polling continues", async () => {
   const lines = [];
   let calls = 0;

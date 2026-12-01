@@ -1819,3 +1819,34 @@ test("waitForKnownState: every re-snapshot is logged with elapsed/total", async 
   const waiting = logs.filter((m) => /After signup: unknown — waiting… \(\d+s\/\d+s\)/.test(m));
   assert.equal(waiting.length, 2, "one log line per re-snapshot that is still unknown: " + JSON.stringify(logs));
 });
+
+test("waitForKnownState: the post-code poll recognises the real existing-account screen", async () => {
+  // The 1 Dec 19:17 PKT run polled "After signup: unknown" for 30s
+  // and failed while this screen was showing — the f63b041 detector
+  // required "already" and never fired. The poll re-classifies every
+  // snapshot, so once the detector matches, the poll must return the
+  // screen instead of "unknown".
+  const page = textPage([
+    "Loading…",
+    [
+      "Continue with your Meta Account",
+      "We found a Meta Account associated with your info. You can use Muse with your existing account, or create a new one instead.",
+      "hanzlahorror@gmail.com",
+      "1 profile will have access to Muse",
+      "Continue",
+      "Create new account",
+    ].join("\n"),
+  ]);
+  const started = Date.now();
+  const state = await waitForKnownState({
+    page,
+    onLog: () => {},
+    isStopped: () => false,
+    intervalMs: 10,
+    windowMs: 1000,
+  });
+  assert.equal(state.state, "existing_account");
+  // The 2s poll (was 5s) resolves on the first re-snapshot instead
+  // of waiting out the window — the 19:17 run burned 30s here.
+  assert.ok(Date.now() - started < 1000, "resolves fast on the first re-snapshot");
+});
