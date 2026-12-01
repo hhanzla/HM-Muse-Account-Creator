@@ -39,6 +39,9 @@ const {
   waitForCodeInput,
   waitForProfileAdvance,
   waitForKnownState,
+  waitForDisclosureAdvance,
+  waitForExistingAccountAdvance,
+  openSettings,
   launchOptions,
   isHeadedEnv,
   waitForBrowserClosed,
@@ -551,19 +554,20 @@ class FakeBrowser extends EventEmitter {
 // creator inbox seconds after Continue, while the code input was
 // still appearing.)
 function signupFlow() {
-  const { page, form, cont } = loginPage();
+  const { page, root, form, cont } = loginPage();
   let sentAt = null;
   const code = codeEl();
   const verify = new FakeEl({ tag: "button", attrs: { type: "submit" }, text: "Verify" });
+  let settings = null;
   cont.onClick = () => {
     sentAt = Date.now();
     setTimeout(() => form.replaceChildren(code, verify), 50);
   };
   verify.onClick = () => {
     form.replaceChildren();
-    page.setState("https://muse.ai/", "Ask Muse anything — new chat");
+    settings = landOnChat(page, root);
   };
-  return { page, sentAt: () => sentAt };
+  return { page, root, settings: () => settings, sentAt: () => sentAt };
 }
 
 // The real provider's contract, reduced: apply the stale-code filter
@@ -614,21 +618,21 @@ test("createAccount: a code sent at submit time is picked (cutoff is before the 
 
 test("createAccount: a full run ends at created on the Gmail", async () => {
   // A full run must end the moment the chat loads, with the account
-  // on the Gmail. The fake chat HAS a Settings button here, so any
-  // Settings click would show up — and the provider records every
-  // call, so any second-inbox fetch would show up too.
+  // on the Gmail — and Settings opened once (the post-login step,
+  // Hanzla 1 Dec 2026). The provider records every call, so any
+  // second-inbox fetch would show up too.
   const { page, root, form, cont } = loginPage();
-  const settings = root.append(new FakeEl({ tag: "button", text: "Settings" }));
   const code = codeEl();
   const verify = new FakeEl({ tag: "button", attrs: { type: "submit" }, text: "Verify" });
   let sentAt = null;
+  let settings = null;
   cont.onClick = () => {
     sentAt = Date.now();
     setTimeout(() => form.replaceChildren(code, verify), 50);
   };
   verify.onClick = () => {
     form.replaceChildren();
-    page.setState("https://muse.ai/", "Ask Muse anything — new chat");
+    settings = landOnChat(page, root);
   };
   const calls = [];
   const provider = async (args) => {
@@ -648,7 +652,7 @@ test("createAccount: a full run ends at created on the Gmail", async () => {
     assert.ok(!("domainMail" in row), "no domainMail field — the flow has no domain mail");
     assert.equal(row.gmail, "creator@example.com");
     assert.ok(row.createdAt, "createdAt recorded — the code was accepted");
-    assert.equal(settings.clicked, 0, "Settings was never clicked — no email-change attempt");
+    assert.equal(settings.clicked, 1, "Settings was opened once — the post-login step");
     assert.ok(calls.length >= 1, "the signup OTP was fetched");
     assert.ok(calls.every((c) => c.inbox === "creator"), "OTP fetched only from the creator inbox");
     assert.ok(
@@ -689,7 +693,7 @@ test("createAccount: a code from before the submit is still rejected (stale prot
 // ---------- settle wait + value-stick check ----------
 
 test("createAccount: a form that hydrates while the page settles submits on the first click", async () => {
-  const { page, form, cont } = loginPage();
+  const { page, root, form, cont } = loginPage();
   const code = codeEl();
   const verify = new FakeEl({ tag: "button", attrs: { type: "submit" }, text: "Verify" });
   let hydrated = false;
@@ -705,7 +709,7 @@ test("createAccount: a form that hydrates while the page settles submits on the 
   };
   verify.onClick = () => {
     form.replaceChildren();
-    page.setState("https://muse.ai/", "Ask Muse anything — new chat");
+    landOnChat(page, root);
   };
   const provider = recordingProvider([], () => ({
     code: "399912",
@@ -795,14 +799,14 @@ test("waitForBrowserClosed: waits until the window is closed, then resolves", as
   const p = waitForBrowserClosed(b, { timeoutMs: 5000, onLog: (m) => logs.push(m) });
   assert.ok(logs.some((m) => /Browser khula chhora hai/.test(m)), "the leave-open line is logged");
   setTimeout(() => b.disconnect(), 30);
-  await p;
+  assert.equal(await p, "closed", "the wait reports why it ended");
   assert.equal(b.isConnected(), false);
 });
 
 test("waitForBrowserClosed: resolves on the timeout when the window stays open", async () => {
   const b = new FakeBrowser(null);
   const started = Date.now();
-  await waitForBrowserClosed(b, { timeoutMs: 50 });
+  assert.equal(await waitForBrowserClosed(b, { timeoutMs: 50 }), "timeout", "the wait reports why it ended");
   assert.ok(Date.now() - started < 2000, "resolved on the timeout");
   assert.equal(b.isConnected(), true, "still open — the caller closes it afterwards");
 });
@@ -815,7 +819,7 @@ test("waitForBrowserClosed: a Stop ends the wait early", async () => {
     stopped = true;
   }, 30);
   const started = Date.now();
-  await p;
+  assert.equal(await p, "stopped", "the wait reports why it ended");
   assert.ok(Date.now() - started < 2000, "stop cut the wait short");
 });
 
@@ -846,6 +850,43 @@ test("createAccount in headed mode: on failure the browser is left for inspectio
   }
 });
 
+test("createAccount in headed mode: a Stop pressed during the leave-open hold aborts the run as stopped, promptly", async () => {
+  // The live 1 Dec 20:07 PKT case: after a failure the browser stayed
+  // open, Hanzla closed the window by hand AND pressed Stop — and the
+  // run still did not stop. The hold must end on Stop AND the run
+  // must abort as stopped (not FAILED), with the browser closed.
+  const { page, email } = loginPage();
+  email.fill = () => {}; // the value never sticks — fails before any submit
+  const browser = new FakeBrowser(page); // stays connected: the hold would wait the full 5 minutes
+  let stopped = false;
+  setTimeout(() => {
+    stopped = true;
+  }, 30);
+  const restore = stubPlaywright(page, browser);
+  try {
+    const started = Date.now();
+    await assert.rejects(
+      () =>
+        createAccount({
+          ...SIGNUP_OPTS,
+          headed: true,
+          isStopped: () => stopped,
+          otpProvider: async () => {
+            throw new Error("must not be called");
+          },
+        }),
+      (err) => {
+        assert.equal(err.code, "STOPPED", "aborted as stopped, not failed: " + err.message);
+        return true;
+      }
+    );
+    assert.ok(Date.now() - started < 3000, "the hold aborted promptly on Stop instead of waiting 5 minutes");
+    assert.equal(browser.closed, 1, "browser closed after the stopped hold");
+  } finally {
+    restore();
+  }
+});
+
 test("HEADED_LEAVE_OPEN_TIMEOUT_MS is 5 minutes", () => {
   assert.equal(HEADED_LEAVE_OPEN_TIMEOUT_MS, 5 * 60 * 1000);
 });
@@ -862,6 +903,32 @@ const WAITLIST_TEXT = "You're on the waitlist. We'll let you know when you can j
 const LIVE_WAITLIST_TEXT =
   "Join the waitlist for Muse\nMuse isn't available in your country or region yet. We'll let you know when it's available to you.";
 const CHAT_TEXT = "Ask Muse anything — new chat";
+// The Settings view the chat's Settings control opens (General +
+// Usage tabs — the same markers the panel's invite-claimed check
+// looks for after opening Settings).
+const SETTINGS_TEXT = "Settings\nGeneral\nUsage\nRedeem invite code";
+// The real existing-account screen (1 Dec 19:17 PKT run).
+const EXISTING_ACCOUNT_TEXT = [
+  "Continue with your Meta Account",
+  "We found a Meta Account associated with your info. You can use Muse with your existing account, or create a new one instead.",
+  "hanzlahorror@gmail.com",
+  "1 profile will have access to Muse",
+  "Continue",
+  "Create new account",
+].join("\n");
+// Land on the chat AND put the chat's Settings control in the DOM:
+// every fake chat has one (the live chat does), and openSettings
+// clicks it with force because the button does not show in the
+// script's Playwright window (Hanzla, 1 Dec 2026).
+function landOnChat(page, root) {
+  const settings = new FakeEl({ tag: "button", text: "Settings" });
+  settings.onClick = () => {
+    page.setState("https://muse.ai/", SETTINGS_TEXT);
+  };
+  root.append(settings);
+  page.setState("https://muse.ai/", CHAT_TEXT);
+  return settings;
+}
 const DISCLOSURE_TEXT =
   "Get started with Muse Your personal AI agent Hand off tasks, from sorting your inbox to booking a reservation. " +
   "Muse keeps working while you get on with your day. You're in control Your agent can send messages, purchase, and act " +
@@ -922,7 +989,7 @@ function disclosureFormEl() {
 // Signup with NO profile step: code accepted → straight to the
 // waitlist. The profile step must be skipped entirely.
 function signupFlowDirectWaitlist() {
-  const { page, form, cont } = loginPage();
+  const { page, root, form, cont } = loginPage();
   let sentAt = null;
   const code = codeEl();
   const verify = new FakeEl({ tag: "button", attrs: { type: "submit" }, text: "Verify" });
@@ -934,7 +1001,7 @@ function signupFlowDirectWaitlist() {
     form.replaceChildren();
     page.setState("https://muse.ai/", WAITLIST_TEXT);
   };
-  return { page, sentAt: () => sentAt };
+  return { page, root, sentAt: () => sentAt };
 }
 
 test("randomProfile: the date of birth is always 18–45 years old", () => {
@@ -1062,7 +1129,7 @@ function signupFlowWithProfile({ profileStuck = false, profileSlowMs = 0, profil
 // Code accepted → the page is still loading ("unknown") for a while,
 // then the waitlist appears (or never, when stuck).
 function signupFlowUnknownThenWaitlist({ unknownMs = 0, stuck = false } = {}) {
-  const { page, form, cont } = loginPage();
+  const { page, root, form, cont } = loginPage();
   let sentAt = null;
   const code = codeEl();
   const verify = new FakeEl({ tag: "button", attrs: { type: "submit" }, text: "Verify" });
@@ -1077,11 +1144,11 @@ function signupFlowUnknownThenWaitlist({ unknownMs = 0, stuck = false } = {}) {
       setTimeout(() => page.setState("https://muse.ai/", WAITLIST_TEXT), unknownMs);
     }
   };
-  return { page, sentAt: () => sentAt };
+  return { page, root, sentAt: () => sentAt };
 }
 
 test("createAccount: profile form after the code is filled, then the waitlist branch runs", async () => {
-  const { page, prof, sentAt } = signupFlowWithProfile();
+  const { page, root, prof, sentAt } = signupFlowWithProfile();
   let vpnConnects = 0;
   const vpn = {
     disconnect: async () => {},
@@ -1091,7 +1158,7 @@ test("createAccount: profile form after the code is filled, then the waitlist br
   };
   // The VPN reload lands on the chat.
   page._onReload = async () => {
-    page.setState("https://muse.ai/", CHAT_TEXT);
+    landOnChat(page, root);
   };
   const provider = recordingProvider([], () => ({
     code: "399912",
@@ -1131,7 +1198,7 @@ test("createAccount: a profile form slow to navigate still continues to the wait
   // profile form. The poll must wait it out instead of failing.
   // The transition lands 3s after submit (after the 2s settle
   // sleep), so the first poll still sees the form.
-  const { page, sentAt } = signupFlowWithProfile({ profileSlowMs: 3000 });
+  const { page, root, sentAt } = signupFlowWithProfile({ profileSlowMs: 3000 });
   const logs = [];
   let vpnConnects = 0;
   const vpn = {
@@ -1142,7 +1209,7 @@ test("createAccount: a profile form slow to navigate still continues to the wait
   };
   // The VPN reload lands on the chat.
   page._onReload = async () => {
-    page.setState("https://muse.ai/", CHAT_TEXT);
+    landOnChat(page, root);
   };
   const provider = recordingProvider([], () => ({
     code: "399912",
@@ -1184,7 +1251,7 @@ test("createAccount: a profile submit passing through 'unknown' still reaches th
   // the profile poll first sees the form (with the "Creating
   // account…" button), then the empty page at 2100ms, then the
   // waitlist at 2500ms.
-  const { page, sentAt } = signupFlowWithProfile({
+  const { page, root, sentAt } = signupFlowWithProfile({
     profileCreatingMs: 2100,
     profileUnknownMs: 2100,
     profileWaitlistMs: 2500,
@@ -1199,7 +1266,7 @@ test("createAccount: a profile submit passing through 'unknown' still reaches th
   };
   // The VPN reload lands on the chat.
   page._onReload = async () => {
-    page.setState("https://muse.ai/", CHAT_TEXT);
+    landOnChat(page, root);
   };
   const provider = recordingProvider([], () => ({
     code: "399912",
@@ -1242,7 +1309,7 @@ test("createAccount: an 'unknown' page after the profile that never resolves sti
   // The flip side of the fix: when the page stays unknown after the
   // profile submit, the run must still fail (with the inventory +
   // page text) once the window expires — never hang, never proceed.
-  const { page, sentAt } = signupFlowWithProfile({
+  const { page, root, sentAt } = signupFlowWithProfile({
     profileUnknownMs: 100,
     profileUnknownStuck: true,
   });
@@ -1280,7 +1347,7 @@ test("createAccount: an 'unknown' page after the profile that never resolves sti
 });
 
 test("createAccount: a profile form that does not advance fails with the profile error", async () => {
-  const { page, sentAt } = signupFlowWithProfile({ profileStuck: true });
+  const { page, root, sentAt } = signupFlowWithProfile({ profileStuck: true });
   const provider = recordingProvider([], () => ({
     code: "399912",
     dateMs: sentAt() + 50,
@@ -1316,7 +1383,7 @@ test("createAccount in headed mode: the failure reason is logged before the leav
   // showed only "Browser khula chhora hai…" — the reason only
   // appeared in the runner's FAILED line after the hold ended.
   // The FAILED line must print first, while the window is open.
-  const { page, sentAt } = signupFlowWithProfile({ profileStuck: true });
+  const { page, root, sentAt } = signupFlowWithProfile({ profileStuck: true });
   const logs = [];
   const browser = new FakeBrowser(page); // stays connected: the hold waits
   const provider = recordingProvider([], () => ({
@@ -1380,8 +1447,6 @@ test("createAccount in headed mode: the failure reason is logged before the leav
 // The screen's wording is Hanzla's description (no screenshot
 // exists); the classifier needs "already" + "account" plus BOTH
 // button labels.
-const EXISTING_ACCOUNT_TEXT =
-  "An account already exists for this email. This account is already linked to a Meta profile. Continue to use this account, or create a new account.";
 
 function existingAccountFormEl() {
   const form = new FakeEl({ tag: "form" });
@@ -1439,7 +1504,7 @@ test("createAccount: a disclosure screen after the VPN reload is dismissed via C
   };
   disc.cont.onClick = () => {
     root.replaceChildren();
-    page.setState("https://muse.ai/", CHAT_TEXT);
+    landOnChat(page, root);
   };
   const provider = recordingProvider([], () => ({
     code: "399912",
@@ -1490,6 +1555,10 @@ test("createAccount: a disclosure that does not advance after Continue fails wit
           vpn,
           vpnLocations: [{ id: "us-nyc", label: "US NYC" }],
           otpProvider: provider,
+          // Fast poll settings: without them the stuck disclosure
+          // waits out the full 30s default window.
+          profilePollIntervalMs: 50,
+          profilePollWindowMs: 200,
         }),
       (err) => {
         assert.match(err.message, /Disclosure did not advance/);
@@ -1508,7 +1577,7 @@ test("createAccount: an existing-account screen after the code clicks Continue, 
   // page offers Continue (use the existing account) vs Create new
   // account. The script must click Continue and carry on to the
   // waitlist bypass.
-  const { page, existing, sentAt } = signupFlowExistingAccount();
+  const { page, root, existing, sentAt } = signupFlowExistingAccount();
   const logs = [];
   let vpnConnects = 0;
   const vpn = {
@@ -1518,8 +1587,9 @@ test("createAccount: an existing-account screen after the code clicks Continue, 
     },
   };
   // The VPN reload lands on the chat.
+  let settings = null;
   page._onReload = async () => {
-    page.setState("https://muse.ai/", CHAT_TEXT);
+    settings = landOnChat(page, root);
   };
   const provider = recordingProvider([], () => ({
     code: "399912",
@@ -1542,6 +1612,12 @@ test("createAccount: an existing-account screen after the code clicks Continue, 
     assert.ok(!logs.some((m) => /Profile form is showing/.test(m)), "no profile form was filled — none appears on a retry");
     assert.equal(vpnConnects, 1, "the flow continued to the waitlist bypass");
     assert.ok(row.accessedAt, "chat reached after the bypass");
+    // The retry reaches alive and opens Settings right after — with
+    // NO disclosure anywhere in between (Hanzla, 1 Dec 2026: on an
+    // already-created account there is no disclosure).
+    assert.equal(settings.clicked, 1, "Settings was opened once on the retry path");
+    assert.ok(logs.some((m) => /Settings khul gayi/.test(m)), "Settings verified open before the account was marked done");
+    assert.ok(!logs.some((m) => /Disclosure/i.test(m)), "no disclosure on the retry path");
     assert.equal(row.status, "created");
   } finally {
     restore();
@@ -1549,7 +1625,7 @@ test("createAccount: an existing-account screen after the code clicks Continue, 
 });
 
 test("createAccount: an existing-account screen that does not advance after Continue fails with the existing-account error", async () => {
-  const { page, existing, sentAt } = signupFlowExistingAccount();
+  const { page, root, existing, sentAt } = signupFlowExistingAccount();
   // No onClick on Continue: the screen stays showing.
   existing.cont.onClick = null;
   const provider = recordingProvider([], () => ({
@@ -1583,7 +1659,7 @@ test("createAccount: no profile form after the code goes straight to the waitlis
   // The profile step stays CONDITIONAL: when the page goes straight
   // to the waitlist, no profile form is ever waited for and the
   // flow goes straight to the VPN bypass.
-  const { page, sentAt } = signupFlowDirectWaitlist();
+  const { page, root, sentAt } = signupFlowDirectWaitlist();
   const logs = [];
   let vpnConnects = 0;
   const vpn = {
@@ -1593,7 +1669,7 @@ test("createAccount: no profile form after the code goes straight to the waitlis
     },
   };
   page._onReload = async () => {
-    page.setState("https://muse.ai/", CHAT_TEXT);
+    landOnChat(page, root);
   };
   const provider = recordingProvider([], () => ({
     code: "399912",
@@ -1622,7 +1698,7 @@ test("createAccount: no profile form after the code goes straight to the waitlis
 test("createAccount: a profile submit still showing 'Creating account…' waits instead of failing", async () => {
   // The live muse8 case (2026-12-01): the submit button read
   // "Creating account…" when the snapshot ran — mid-submit, not stuck.
-  const { page, prof, sentAt } = signupFlowWithProfile({ profileCreatingMs: 3000 });
+  const { page, root, prof, sentAt } = signupFlowWithProfile({ profileCreatingMs: 3000 });
   const logs = [];
   let vpnConnects = 0;
   const vpn = {
@@ -1632,7 +1708,7 @@ test("createAccount: a profile submit still showing 'Creating account…' waits 
     },
   };
   page._onReload = async () => {
-    page.setState("https://muse.ai/", CHAT_TEXT);
+    landOnChat(page, root);
   };
   const provider = recordingProvider([], () => ({
     code: "399912",
@@ -1669,7 +1745,7 @@ test("createAccount: an 'unknown' page right after the code waits, then continue
   // with no profile form — the page had simply not settled yet.
   // Waitlist after 7s — after the ~5s code-acceptance phase, so the first
   // post-code snapshot sees "unknown" and the poll must run.
-  const { page, sentAt } = signupFlowUnknownThenWaitlist({ unknownMs: 7000 });
+  const { page, root, sentAt } = signupFlowUnknownThenWaitlist({ unknownMs: 7000 });
   const logs = [];
   let vpnConnects = 0;
   const vpn = {
@@ -1679,7 +1755,7 @@ test("createAccount: an 'unknown' page right after the code waits, then continue
     },
   };
   page._onReload = async () => {
-    page.setState("https://muse.ai/", CHAT_TEXT);
+    landOnChat(page, root);
   };
   const provider = recordingProvider([], () => ({
     code: "399912",
@@ -1849,4 +1925,323 @@ test("waitForKnownState: the post-code poll recognises the real existing-account
   // The 2s poll (was 5s) resolves on the first re-snapshot instead
   // of waiting out the window — the 19:17 run burned 30s here.
   assert.ok(Date.now() - started < 1000, "resolves fast on the first re-snapshot");
+});
+
+// ---------- disclosure + existing-account settle polls (2026-12-01) ----------
+// The 20:05 live run: the disclosure Continue click registered
+// ("Continuing…") but the script failed ~1s later on a single
+// snapshot — a false negative (the chat loaded on its own ~2 min
+// later). Both dismiss paths now poll the same way the profile
+// step does.
+
+test("waitForDisclosureAdvance: a 'Continuing…' button waits instead of failing", async () => {
+  const logs = [];
+  const page = textPage(
+    [DISCLOSURE_TEXT, DISCLOSURE_TEXT, CHAT_TEXT],
+    ["button|Settings", "button|Continuing…"]
+  );
+  const state = await waitForDisclosureAdvance({
+    page,
+    onLog: (m) => logs.push(m),
+    isStopped: () => false,
+    intervalMs: 10,
+    windowMs: 1000,
+  });
+  assert.equal(state.state, "alive", "the poll returns the chat once the disclosure clears");
+  assert.ok(
+    logs.some((m) => /Disclosure is continuing — waiting… \(\d+s\/\d+s\)/.test(m)),
+    "a Continuing… button logs that the page is working, not failing: " + JSON.stringify(logs)
+  );
+});
+
+test("waitForDisclosureAdvance: a disclosure that never advances fails only after the full window", async () => {
+  const logs = [];
+  const page = textPage(
+    [DISCLOSURE_TEXT, DISCLOSURE_TEXT, DISCLOSURE_TEXT],
+    ["button|Settings", "button|Continue"]
+  );
+  const started = Date.now();
+  await assert.rejects(
+    () =>
+      waitForDisclosureAdvance({
+        page,
+        onLog: (m) => logs.push(m),
+        isStopped: () => false,
+        intervalMs: 10,
+        windowMs: 100,
+      }),
+    (err) => {
+      assert.match(err.message, /Disclosure did not advance/);
+      return true;
+    }
+  );
+  assert.ok(Date.now() - started >= 90, "failed only after the window, not on the first snapshot");
+  assert.ok(
+    logs.some((m) => /Disclosure still showing — waiting… \(\d+s\/\d+s\)/.test(m)),
+    "the poll waited instead of failing at once: " + JSON.stringify(logs)
+  );
+});
+
+test("waitForExistingAccountAdvance: a slow advance succeeds", async () => {
+  const logs = [];
+  const page = textPage(
+    [EXISTING_ACCOUNT_TEXT, EXISTING_ACCOUNT_TEXT, CHAT_TEXT],
+    ["button|Continue", "button|Create new account"]
+  );
+  const state = await waitForExistingAccountAdvance({
+    page,
+    onLog: (m) => logs.push(m),
+    isStopped: () => false,
+    intervalMs: 10,
+    windowMs: 1000,
+  });
+  assert.equal(state.state, "alive", "the poll returns the chat once the screen clears");
+  assert.ok(
+    logs.some((m) => /Existing-account screen still showing — waiting… \(\d+s\/\d+s\)/.test(m)),
+    "the poll waited instead of failing at once: " + JSON.stringify(logs)
+  );
+});
+
+test("waitForExistingAccountAdvance: a screen that never advances fails only after the full window", async () => {
+  const logs = [];
+  const page = textPage(
+    [EXISTING_ACCOUNT_TEXT, EXISTING_ACCOUNT_TEXT, EXISTING_ACCOUNT_TEXT],
+    ["button|Continue", "button|Create new account"]
+  );
+  const started = Date.now();
+  await assert.rejects(
+    () =>
+      waitForExistingAccountAdvance({
+        page,
+        onLog: (m) => logs.push(m),
+        isStopped: () => false,
+        intervalMs: 10,
+        windowMs: 100,
+      }),
+    (err) => {
+      assert.match(err.message, /Account already exists and did not advance/);
+      return true;
+    }
+  );
+  assert.ok(Date.now() - started >= 90, "failed only after the window, not on the first snapshot");
+  assert.ok(
+    logs.some((m) => /Existing-account screen still showing — waiting… \(\d+s\/\d+s\)/.test(m)),
+    "the poll waited instead of failing at once: " + JSON.stringify(logs)
+  );
+});
+
+test("createAccount: a disclosure that shows 'Continuing…' for a while still advances to the chat", async () => {
+  // The live 1 Dec 20:05 PKT case, replayed: the Continue click
+  // registered ("Continuing…") but the navigation took ~150ms and
+  // the old single check failed ~1s after the click. The settle
+  // poll must wait it out — never re-click — and the run must end
+  // created with Settings opened.
+  const { page, root, sentAt } = signupFlowWithProfile();
+  const logs = [];
+  let vpnConnects = 0;
+  const vpn = {
+    disconnect: async () => {},
+    connect: async () => {
+      vpnConnects++;
+    },
+  };
+  const disc = disclosureFormEl();
+  page._onReload = async () => {
+    root.replaceChildren(disc.form);
+    page.setState("https://muse.ai/access/disclosure", DISCLOSURE_TEXT);
+  };
+  disc.cont.onClick = () => {
+    // The click registers: the button reads "Continuing…" while
+    // the navigation runs, and the chat lands 150ms later.
+    disc.cont.text = "Continuing…";
+    setTimeout(() => {
+      root.replaceChildren();
+      landOnChat(page, root);
+    }, 150);
+  };
+  const provider = recordingProvider([], () => ({
+    code: "399912",
+    dateMs: sentAt() + 50,
+    from: "notification@email.meta.com",
+    subject: "Use code 399912 to log in",
+  }));
+  const restore = stubPlaywright(page);
+  try {
+    const row = await createAccount({
+      ...SIGNUP_OPTS,
+      onLog: (m) => logs.push(m),
+      vpn,
+      vpnLocations: [{ id: "us-nyc", label: "US NYC" }],
+      otpProvider: provider,
+      profilePollIntervalMs: 50,
+      profilePollWindowMs: 5000,
+    });
+    assert.equal(disc.cont.clicked, 1, "Continue clicked exactly once — never re-clicked while Continuing…");
+    assert.ok(
+      logs.some((m) => /Disclosure is continuing — waiting… \(\d+s\/\d+s\)/.test(m)),
+      "the poll waited while Continuing… instead of failing: " + JSON.stringify(logs)
+    );
+    assert.equal(vpnConnects, 1, "one VPN location tried");
+    assert.ok(logs.some((m) => /Settings khul gayi/.test(m)), "Settings opened after the chat loaded");
+    assert.equal(row.status, "created");
+  } finally {
+    restore();
+  }
+});
+
+// ---------- open Settings after login (Hanzla, 1 Dec 2026) ----------
+// "agr account login hojae to settings open krwao" — once the account
+// is logged in, open Settings. No settings URL exists anywhere, so
+// the step clicks the /settings/i control in the DOM with force
+// (the button does not show in the script's Playwright window) and
+// verifies the Settings view (General/Usage tabs) actually opened.
+
+test("openSettings: clicks the Settings control and verifies the Settings view", async () => {
+  const root = new FakeEl({ tag: "div" });
+  const settings = root.append(new FakeEl({ tag: "button", text: "Settings" }));
+  const page = new FakePage(root, { url: "https://muse.ai/", bodyText: CHAT_TEXT });
+  settings.onClick = () => {
+    page.setState("https://muse.ai/", SETTINGS_TEXT);
+  };
+  const logs = [];
+  const snap = await openSettings({
+    page,
+    onLog: (m) => logs.push(m),
+    isStopped: () => false,
+    intervalMs: 10,
+    windowMs: 1000,
+  });
+  assert.equal(settings.clicked, 1, "the Settings control was clicked once");
+  assert.ok(snap.text.includes("General"), "the returned snapshot is the Settings view");
+  assert.ok(logs.some((m) => /Settings khul gayi/.test(m)), "opening verified in the log");
+});
+
+test("openSettings: no Settings control fails fast with the inventory", async () => {
+  const root = new FakeEl({ tag: "div" });
+  root.append(new FakeEl({ tag: "button", text: "New chat" }));
+  const page = new FakePage(root, { url: "https://muse.ai/", bodyText: CHAT_TEXT });
+  await assert.rejects(
+    () => openSettings({ page, onLog: () => {}, isStopped: () => false, intervalMs: 10, windowMs: 1000 }),
+    (err) => {
+      assert.match(err.message, /Settings did not open after login: no Settings control found/);
+      assert.match(err.message, /New chat/, "error carries the inventory — the real controls can be read from it");
+      return true;
+    }
+  );
+});
+
+test("openSettings: a Settings view that never appears fails only after the window", async () => {
+  const root = new FakeEl({ tag: "div" });
+  const settings = root.append(new FakeEl({ tag: "button", text: "Settings" }));
+  const page = new FakePage(root, { url: "https://muse.ai/", bodyText: CHAT_TEXT });
+  // No onClick: the click lands but the view never opens.
+  const logs = [];
+  const started = Date.now();
+  await assert.rejects(
+    () => openSettings({ page, onLog: (m) => logs.push(m), isStopped: () => false, intervalMs: 10, windowMs: 500 }),
+    (err) => {
+      assert.match(err.message, /Settings did not open after login: clicked 'Settings' but the Settings view did not appear within/);
+      return true;
+    }
+  );
+  assert.ok(Date.now() - started >= 400, "failed only after the window, not on the first snapshot");
+  assert.equal(settings.clicked, 1, "clicked exactly once — no re-click loop");
+  assert.ok(
+    logs.some((m) => /Settings view not showing yet — waiting…/.test(m)),
+    "the poll waited instead of failing at once: " + JSON.stringify(logs)
+  );
+});
+
+test("createAccount: reaching the chat opens Settings and verifies it before marking the account done", async () => {
+  const { page, settings, sentAt } = signupFlow();
+  const logs = [];
+  const provider = recordingProvider([], () => ({
+    code: "399912",
+    dateMs: sentAt() + 50,
+    from: "notification@email.meta.com",
+    subject: "Use code 399912 to log in",
+  }));
+  const restore = stubPlaywright(page);
+  try {
+    const row = await createAccount({
+      ...SIGNUP_OPTS,
+      onLog: (m) => logs.push(m),
+      otpProvider: provider,
+    });
+    assert.equal(row.status, "created");
+    assert.ok(settings(), "the chat carried a Settings control");
+    assert.equal(settings().clicked, 1, "Settings was opened once on reaching the chat");
+    assert.ok(logs.some((m) => /Settings khul gayi/.test(m)), "Settings verified open before the account was marked done");
+  } finally {
+    restore();
+  }
+});
+
+test("createAccount: a run that never reaches alive never opens Settings", async () => {
+  const { page, settings } = signupFlow();
+  const logs = [];
+  const staleMs = Date.now() - 10 * 60 * 1000; // a previous account's code, 10 min ago
+  const provider = recordingProvider([], () => ({
+    code: "111111",
+    dateMs: staleMs,
+    from: "notification@email.meta.com",
+    subject: "Use code 111111 to log in",
+  }));
+  const restore = stubPlaywright(page);
+  try {
+    await assert.rejects(
+      () =>
+        createAccount({
+          ...SIGNUP_OPTS,
+          onLog: (m) => logs.push(m),
+          otpProvider: provider,
+        }),
+      (err) => {
+        assert.match(err.message, /No OTP arrived within 120s/);
+        return true;
+      }
+    );
+    assert.equal(settings(), null, "the chat never loaded, so no Settings control ever existed");
+    assert.ok(!logs.some((m) => /Settings/i.test(m)), "no Settings line in the log");
+  } finally {
+    restore();
+  }
+});
+
+test("createAccount: a chat with no Settings control fails with the Settings error instead of marking the account done", async () => {
+  // The account itself is created and logged in — but Settings is
+  // the dictated next step, so the run must fail loudly (with the
+  // inventory) instead of marking it done and moving on.
+  const { page, form, cont } = loginPage();
+  const code = codeEl();
+  const verify = new FakeEl({ tag: "button", attrs: { type: "submit" }, text: "Verify" });
+  let sentAt = null;
+  cont.onClick = () => {
+    sentAt = Date.now();
+    setTimeout(() => form.replaceChildren(code, verify), 50);
+  };
+  verify.onClick = () => {
+    form.replaceChildren();
+    // The chat loads but carries NO Settings control at all.
+    page.setState("https://muse.ai/", CHAT_TEXT);
+  };
+  const provider = recordingProvider([], () => ({
+    code: "399912",
+    dateMs: sentAt + 50,
+    from: "notification@email.meta.com",
+    subject: "Use code 399912 to log in",
+  }));
+  const restore = stubPlaywright(page);
+  try {
+    await assert.rejects(
+      () => createAccount({ ...SIGNUP_OPTS, otpProvider: provider }),
+      (err) => {
+        assert.match(err.message, /Settings did not open after login: no Settings control found/);
+        assert.match(err.message, /Buttons:/, "error carries the inventory");
+        return true;
+      }
+    );
+  } finally {
+    restore();
+  }
 });
