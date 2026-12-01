@@ -6,20 +6,33 @@
  * clicked the header "Log in" button, so the code entry never
  * appeared — "Code entry not found after submitting the email".)
  *
+ * The OTP cutoff must be captured BEFORE the email is submitted:
+ * Muse sends the code at submit time, so a cutoff taken after the
+ * code input appears is already later than the mail and the just-sent
+ * code is filtered out as stale forever (2026-12-01: muse9 polled
+ * the full 120s while the code sat in the inbox).
+ *
  * No browser: a tiny in-memory fake page implements the Playwright
  * locator subset creator.js uses (locator/count/nth/first/innerText/
  * getAttribute/click/fill/press, plus evaluate for the page inventory).
+ * createAccount/changeEmail are driven with a stubbed `playwright`
+ * module (Module._load interception — the package is not installed
+ * in this VM, and the stub works with or without it).
  */
 "use strict";
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const Module = require("node:module");
 const {
+  createAccount,
+  changeEmail,
   findEmailInput,
   findCodeInput,
   submitFormForInput,
   waitForCodeInput,
 } = require("../lib/creator");
+const { pickLatestOtp } = require("../lib/otp");
 
 // ---------- tiny fake DOM ----------
 
@@ -183,6 +196,13 @@ class FakePage {
   }
   url() {
     return this._url;
+  }
+  setState(url, bodyText) {
+    this._url = url;
+    this._bodyText = bodyText;
+  }
+  async goto(url) {
+    this._url = url;
   }
   async title() {
     return "";
@@ -358,4 +378,160 @@ test("waitForCodeInput: throws naming the clicked button when the form never adv
       return true;
     }
   );
+});
+
+// ---------- OTP cutoff: captured BEFORE the submit ----------
+
+// Stub the `playwright` module createAccount requires lazily, so the
+// whole signup flow runs against the fake page. Works whether or not
+// the real package is installed (it is not, in this VM).
+function stubPlaywright(page) {
+  const fakeChromium = {
+    launch: async () => ({
+      newContext: async () => ({ newPage: async () => page }),
+      close: async () => {},
+    }),
+  };
+  const origLoad = Module._load;
+  Module._load = function (request, parent, isMain) {
+    if (request === "playwright") return { chromium: fakeChromium };
+    return origLoad.call(this, request, parent, isMain);
+  };
+  return () => {
+    Module._load = origLoad;
+  };
+}
+
+// A login page whose Continue click "sends" the OTP mail at click time
+// and swaps the form to the code entry a moment later; Verify swaps
+// the page to the chat. (The live shape: muse9's code arrived in the
+// creator inbox seconds after Continue, while the code input was
+// still appearing.)
+function signupFlow() {
+  const { page, form, cont } = loginPage();
+  let sentAt = null;
+  const code = codeEl();
+  const verify = new FakeEl({ tag: "button", attrs: { type: "submit" }, text: "Verify" });
+  cont.onClick = () => {
+    sentAt = Date.now();
+    setTimeout(() => form.replaceChildren(code, verify), 50);
+  };
+  verify.onClick = () => {
+    form.replaceChildren();
+    page.setState("https://muse.ai/", "Ask Muse anything — new chat");
+  };
+  return { page, sentAt: () => sentAt };
+}
+
+// The real provider's contract, reduced: apply the stale-code filter
+// to one candidate mail and throw when nothing passes it.
+function recordingProvider(seen, makeMail) {
+  return async ({ after }) => {
+    seen.push(new Date(after));
+    const found = pickLatestOtp([makeMail()], Number(new Date(after)));
+    if (!found) throw new Error("No OTP arrived within 120s.");
+    return found;
+  };
+}
+
+const SIGNUP_OPTS = {
+  gmail: "creator@example.com",
+  domainMail: "muse8upmd@myyportfolio.cyou",
+  vpn: null,
+  vpnLocations: [],
+  onLog: () => {},
+  isStopped: () => false,
+};
+
+test("createAccount: a code sent at submit time is picked (cutoff is before the submit)", async () => {
+  const { page, sentAt } = signupFlow();
+  const seen = [];
+  const provider = recordingProvider(seen, () => ({
+    code: "399912",
+    dateMs: sentAt() + 50,
+    from: "notification@email.meta.com",
+    subject: "Use code 399912 to log in",
+  }));
+  const restore = stubPlaywright(page);
+  try {
+    const row = await createAccount({ ...SIGNUP_OPTS, otpProvider: provider });
+    // Signup completed (the code was accepted); the email change is
+    // skipped here because the fake page has no Settings button.
+    assert.equal(row.status, "created_needs_email_change");
+    assert.ok(row.createdAt, "createdAt recorded — the code was accepted");
+    assert.equal(seen.length, 1, "OTP fetched once");
+    assert.ok(
+      seen[0].getTime() <= sentAt(),
+      "cutoff (" + seen[0].toISOString() + ") predates the sent code"
+    );
+  } finally {
+    restore();
+  }
+});
+
+test("createAccount: a code from before the submit is still rejected (stale protection kept)", async () => {
+  const { page } = signupFlow();
+  const seen = [];
+  const staleMs = Date.now() - 10 * 60 * 1000; // a previous account's code, 10 min ago
+  const provider = recordingProvider(seen, () => ({
+    code: "111111",
+    dateMs: staleMs,
+    from: "notification@email.meta.com",
+    subject: "Use code 111111 to log in",
+  }));
+  const restore = stubPlaywright(page);
+  try {
+    await assert.rejects(
+      () => createAccount({ ...SIGNUP_OPTS, otpProvider: provider }),
+      (err) => {
+        assert.match(err.message, /No OTP arrived within 120s/);
+        return true;
+      }
+    );
+    assert.equal(seen.length, 1);
+    assert.ok(seen[0].getTime() > staleMs, "cutoff is after the stale code");
+  } finally {
+    restore();
+  }
+});
+
+test("changeEmail: a code sent at the email-change submit is picked (cutoff is before the submit)", async () => {
+  const root = new FakeEl({ tag: "div" });
+  let sentAt = null;
+  const settingsBtn = root.append(new FakeEl({ tag: "button", text: "Settings" }));
+  const form = new FakeEl({ tag: "form" });
+  const email = new FakeEl({ tag: "input", attrs: { type: "email", placeholder: "Email" } });
+  const save = new FakeEl({ tag: "button", attrs: { type: "submit" }, text: "Save" });
+  const code = codeEl();
+  const confirm = new FakeEl({ tag: "button", attrs: { type: "submit" }, text: "Confirm" });
+  settingsBtn.onClick = () => {
+    root.append(form);
+    form.append(email);
+    form.append(save);
+  };
+  save.onClick = () => {
+    sentAt = Date.now();
+    setTimeout(() => form.replaceChildren(code, confirm), 50);
+  };
+  confirm.onClick = () => {
+    form.replaceChildren();
+  };
+  const page = new FakePage(root, { url: "https://muse.ai/", bodyText: "Ask Muse anything — new chat" });
+  const seen = [];
+  const provider = recordingProvider(seen, () => ({
+    code: "222222",
+    dateMs: sentAt + 50,
+    from: "notification@email.meta.com",
+    subject: "Use code 222222 to log in",
+  }));
+  const out = await changeEmail({
+    page,
+    domainMail: "muse8upmd@myyportfolio.cyou",
+    otpProvider: provider,
+    onLog: () => {},
+    isStopped: () => false,
+  });
+  assert.equal(out.changed, true);
+  assert.equal(seen.length, 1);
+  assert.ok(seen[0].getTime() <= sentAt, "cutoff predates the sent code");
 });
