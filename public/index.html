@@ -85,13 +85,17 @@
       <div><label for="gap-max">Gap after each account — max (seconds)</label><input type="number" id="gap-max" min="0" max="3600" step="1" value="0"></div>
     </div>
     <p class="note">0 = no gap — accounts are created back to back. Set a range (e.g. 120–300) to wait a random 2–5 minutes between accounts instead.</p>
+    <div class="checkrow" style="margin-top:12px">
+      <label><input type="checkbox" id="headed"> Browser window dikhao</label>
+    </div>
+    <p class="note">Tick this to watch the browser work in a visible window (slow motion). If an account fails, the window stays open so you can see what happened — close it and the next account starts. Same as CREATOR_HEADED=1 in .env.</p>
     <div class="btnrow">
       <button id="fill-next">Fill next unused</button>
       <button class="primary" id="start">Start</button>
       <button class="danger" id="stop" disabled>Stop</button>
     </div>
     <div class="err" id="form-err"></div>
-    <p class="note">The gap above runs between accounts. The VPN stays on the US location that works. Stop ends the run after the current step — the browser closes and the VPN drops.</p>
+    <p class="note">The gap above runs between accounts. The VPN stays on the US location that works. Stop ends the run after the current step — the browser closes and the VPN drops. (In headed mode, a failed account leaves its browser window open for inspection instead — close the window and the next account starts.)</p>
   </div>
 
   <div class="panel">
@@ -197,7 +201,7 @@ $("start").addEventListener("click", async () => {
   const gapMaxSec = Math.max(0, parseInt($("gap-max").value || "0", 10) || 0);
   const r = await fetch("/api/start", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ gmail: $("gmail").value.trim(), mails, countries, gapMinSec, gapMaxSec }),
+    body: JSON.stringify({ gmail: $("gmail").value.trim(), mails, countries, gapMinSec, gapMaxSec, headed: $("headed").checked }),
   });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) formErr.textContent = d.error || "Could not start.";
