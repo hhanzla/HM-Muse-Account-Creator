@@ -10,7 +10,6 @@ What goes here (on the laptop only):
   which cities failed for the whole run.
 - `gmail-creator-token.json` — created automatically when you connect
   the creation Gmail on the webpage (OAuth consent).
-- `gmail-forward-token.json` — same, for hazzimasood@gmail.com.
 
 ## VPN countries
 
