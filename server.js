@@ -178,8 +178,8 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 400, { error: "The max gap must be at least the min gap." });
         return;
       }
-      runner.start({ emails, countries, gapMinMs, gapMaxMs, headed: data && data.headed === true });
-      sendJson(res, 202, { ok: true, started: true, total: emails.length, countries, headed: runner.headed });
+      runner.start({ emails, countries, gapMinMs, gapMaxMs, headed: data && data.headed === true, vpnFromStart: data && data.vpnFromStart === true });
+      sendJson(res, 202, { ok: true, started: true, total: emails.length, countries, headed: runner.headed, vpnFromStart: runner.vpnFromStart });
       return;
     }
 
