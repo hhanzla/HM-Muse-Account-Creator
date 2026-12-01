@@ -316,3 +316,42 @@ test("VpnController.connect: missing Surfshark login fails fast", async () => {
   const vpn = new VpnController({ ovpnDir: "", user: "", pass: "", deps: { spawnFn: () => { throw new Error("must not spawn"); } } });
   await assert.rejects(vpn.connect({ id: "us-nyc", file: "x.ovpn", files: ["x.ovpn"] }), /Surfshark login is missing/);
 });
+
+test("VpnController.connect: openvpn stdout/stderr lines are streamed live to onLog", async () => {
+  // 2026-12-01 "sare logs print": the terminal went quiet while the
+  // tunnel was coming up — every openvpn line must reach the log as
+  // it is printed, prefixed "[vpn] ", on both streams.
+  const lines = [];
+  const vpn = new VpnController({
+    ovpnDir: "",
+    user: "surf-user",
+    pass: "surf-pass",
+    connectTimeoutMs: 5000,
+    onLog: (m) => lines.push(m),
+    deps: {
+      spawnFn: () => {
+        const proc = new FakeProc();
+        setImmediate(() => {
+          proc.stderr.emit("data", Buffer.from("UDP link remote: [AF_INET]1.2.3.4:1194\n"));
+          proc.stdout.emit("data", Buffer.from("Some stdout note\n"));
+          proc.stdout.emit("data", Buffer.from("Initialization Sequence Completed\n"));
+        });
+        return proc;
+      },
+    },
+  });
+  try {
+    const loc = await vpn.connect({ id: "us-nyc", label: "US NYC", file: "nyc.ovpn", files: ["nyc.ovpn"] });
+    assert.equal(loc.id, "us-nyc", "the tunnel still comes up");
+    assert.ok(
+      lines.some((m) => m === "[vpn] UDP link remote: [AF_INET]1.2.3.4:1194"),
+      "stderr line streamed live: " + JSON.stringify(lines)
+    );
+    assert.ok(
+      lines.some((m) => m === "[vpn] Some stdout note"),
+      "stdout line streamed live: " + JSON.stringify(lines)
+    );
+  } finally {
+    await vpn.disconnect();
+  }
+});

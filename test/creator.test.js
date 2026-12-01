@@ -15,7 +15,7 @@
  * No browser: a tiny in-memory fake page implements the Playwright
  * locator subset creator.js uses (locator/count/nth/first/innerText/
  * getAttribute/click/fill/press, plus evaluate for the page inventory).
- * createAccount/changeEmail are driven with a stubbed `playwright`
+ * createAccount is driven with a stubbed `playwright`
  * module (Module._load interception — the package is not installed
  * in this VM, and the stub works with or without it).
  */
@@ -27,7 +27,6 @@ const Module = require("node:module");
 const { EventEmitter } = require("node:events");
 const {
   createAccount,
-  changeEmail,
   findEmailInput,
   findCodeInput,
   findProfileForm,
@@ -38,6 +37,8 @@ const {
   MONTH_NAMES,
   submitFormForInput,
   waitForCodeInput,
+  waitForProfileAdvance,
+  waitForKnownState,
   launchOptions,
   isHeadedEnv,
   waitForBrowserClosed,
@@ -578,7 +579,6 @@ function recordingProvider(seen, makeMail) {
 
 const SIGNUP_OPTS = {
   gmail: "creator@example.com",
-  domainMail: "muse8upmd@myyportfolio.cyou",
   vpn: null,
   vpnLocations: [],
   onLog: () => {},
@@ -597,9 +597,9 @@ test("createAccount: a code sent at submit time is picked (cutoff is before the 
   const restore = stubPlaywright(page);
   try {
     const row = await createAccount({ ...SIGNUP_OPTS, otpProvider: provider });
-    // Signup completed (the code was accepted); the email change is
-    // skipped here because the fake page has no Settings button.
-    assert.equal(row.status, "created_needs_email_change");
+    // Signup completed (the code was accepted); the run ends here —
+    // the account is created on the Gmail, no email-change step.
+    assert.equal(row.status, "created");
     assert.ok(row.createdAt, "createdAt recorded — the code was accepted");
     assert.equal(seen.length, 1, "OTP fetched once");
     assert.ok(
@@ -607,6 +607,54 @@ test("createAccount: a code sent at submit time is picked (cutoff is before the 
       "cutoff (" + seen[0].toISOString() + ") predates the sent code"
     );
     assert.ok(page.waitedStates.includes("networkidle"), "page settled (network idle) before the form was touched");
+  } finally {
+    restore();
+  }
+});
+
+test("createAccount: a full run ends at created on the Gmail", async () => {
+  // A full run must end the moment the chat loads, with the account
+  // on the Gmail. The fake chat HAS a Settings button here, so any
+  // Settings click would show up — and the provider records every
+  // call, so any second-inbox fetch would show up too.
+  const { page, root, form, cont } = loginPage();
+  const settings = root.append(new FakeEl({ tag: "button", text: "Settings" }));
+  const code = codeEl();
+  const verify = new FakeEl({ tag: "button", attrs: { type: "submit" }, text: "Verify" });
+  let sentAt = null;
+  cont.onClick = () => {
+    sentAt = Date.now();
+    setTimeout(() => form.replaceChildren(code, verify), 50);
+  };
+  verify.onClick = () => {
+    form.replaceChildren();
+    page.setState("https://muse.ai/", "Ask Muse anything — new chat");
+  };
+  const calls = [];
+  const provider = async (args) => {
+    calls.push(args);
+    const found = pickLatestOtp(
+      [{ code: "399912", dateMs: sentAt + 50, from: "notification@email.meta.com", subject: "Use code 399912 to log in" }],
+      Number(new Date(args.after))
+    );
+    if (!found) throw new Error("No OTP arrived within 120s.");
+    return found;
+  };
+  const restore = stubPlaywright(page);
+  try {
+    const logs = [];
+    const row = await createAccount({ ...SIGNUP_OPTS, onLog: (m) => logs.push(m), otpProvider: provider });
+    assert.equal(row.status, "created");
+    assert.ok(!("domainMail" in row), "no domainMail field — the flow has no domain mail");
+    assert.equal(row.gmail, "creator@example.com");
+    assert.ok(row.createdAt, "createdAt recorded — the code was accepted");
+    assert.equal(settings.clicked, 0, "Settings was never clicked — no email-change attempt");
+    assert.ok(calls.length >= 1, "the signup OTP was fetched");
+    assert.ok(calls.every((c) => c.inbox === "creator"), "OTP fetched only from the creator inbox");
+    assert.ok(
+      logs.every((m) => !m.includes("399912")),
+      "the OTP code value (399912) never appears in any log line — only 'OTP found' style lines"
+    );
   } finally {
     restore();
   }
@@ -636,47 +684,6 @@ test("createAccount: a code from before the submit is still rejected (stale prot
   } finally {
     restore();
   }
-});
-
-test("changeEmail: a code sent at the email-change submit is picked (cutoff is before the submit)", async () => {
-  const root = new FakeEl({ tag: "div" });
-  let sentAt = null;
-  const settingsBtn = root.append(new FakeEl({ tag: "button", text: "Settings" }));
-  const form = new FakeEl({ tag: "form" });
-  const email = new FakeEl({ tag: "input", attrs: { type: "email", placeholder: "Email" } });
-  const save = new FakeEl({ tag: "button", attrs: { type: "submit" }, text: "Save" });
-  const code = codeEl();
-  const confirm = new FakeEl({ tag: "button", attrs: { type: "submit" }, text: "Confirm" });
-  settingsBtn.onClick = () => {
-    root.append(form);
-    form.append(email);
-    form.append(save);
-  };
-  save.onClick = () => {
-    sentAt = Date.now();
-    setTimeout(() => form.replaceChildren(code, confirm), 50);
-  };
-  confirm.onClick = () => {
-    form.replaceChildren();
-  };
-  const page = new FakePage(root, { url: "https://muse.ai/", bodyText: "Ask Muse anything — new chat" });
-  const seen = [];
-  const provider = recordingProvider(seen, () => ({
-    code: "222222",
-    dateMs: sentAt + 50,
-    from: "notification@email.meta.com",
-    subject: "Use code 222222 to log in",
-  }));
-  const out = await changeEmail({
-    page,
-    domainMail: "muse8upmd@myyportfolio.cyou",
-    otpProvider: provider,
-    onLog: () => {},
-    isStopped: () => false,
-  });
-  assert.equal(out.changed, true);
-  assert.equal(seen.length, 1);
-  assert.ok(seen[0].getTime() <= sentAt, "cutoff predates the sent code");
 });
 
 // ---------- settle wait + value-stick check ----------
@@ -709,7 +716,7 @@ test("createAccount: a form that hydrates while the page settles submits on the 
   const restore = stubPlaywright(page);
   try {
     const row = await createAccount({ ...SIGNUP_OPTS, otpProvider: provider });
-    assert.equal(row.status, "created_needs_email_change");
+    assert.equal(row.status, "created");
     assert.ok(row.createdAt, "createdAt recorded — the first click landed after hydration");
     assert.ok(page.waitedStates.includes("networkidle"));
   } finally {
@@ -851,6 +858,12 @@ test("HEADED_LEAVE_OPEN_TIMEOUT_MS is 5 minutes", () => {
 const PROFILE_TEXT = "Tell us about yourself First name Last name Date of birth Continue";
 const WAITLIST_TEXT = "You're on the waitlist. We'll let you know when you can join.";
 const CHAT_TEXT = "Ask Muse anything — new chat";
+const DISCLOSURE_TEXT =
+  "Get started with Muse Your personal AI agent Hand off tasks, from sorting your inbox to booking a reservation. " +
+  "Muse keeps working while you get on with your day. You're in control Your agent can send messages, purchase, and act " +
+  "in connected apps with your approval. Review its work, as mistakes can happen. By continuing, you agree to the Muse " +
+  "Terms and Meta's AI Terms, which include important information about your rights and responsibilities. Learn more " +
+  "about Muse's approach to privacy in the Muse Privacy Policy. Continue";
 
 function ageOf(dob, nowMs = Date.now()) {
   const n = new Date(nowMs);
@@ -893,6 +906,31 @@ function profileFormEl({ dobKind = "selects", monthOptions = null } = {}) {
   }
   const cont = form.append(new FakeEl({ tag: "button", attrs: { type: "submit" }, text: "Continue" }));
   return { form, first, last, month, day, year, cont };
+}
+
+// A disclosure screen: a form with a single Continue button.
+function disclosureFormEl() {
+  const form = new FakeEl({ tag: "form" });
+  const cont = form.append(new FakeEl({ tag: "button", attrs: { type: "submit" }, text: "Continue" }));
+  return { form, cont };
+}
+
+// Signup with NO profile step: code accepted → straight to the
+// waitlist. The profile step must be skipped entirely.
+function signupFlowDirectWaitlist() {
+  const { page, form, cont } = loginPage();
+  let sentAt = null;
+  const code = codeEl();
+  const verify = new FakeEl({ tag: "button", attrs: { type: "submit" }, text: "Verify" });
+  cont.onClick = () => {
+    sentAt = Date.now();
+    setTimeout(() => form.replaceChildren(code, verify), 50);
+  };
+  verify.onClick = () => {
+    form.replaceChildren();
+    page.setState("https://muse.ai/", WAITLIST_TEXT);
+  };
+  return { page, sentAt: () => sentAt };
 }
 
 test("randomProfile: the date of birth is always 18–45 years old", () => {
@@ -964,7 +1002,13 @@ test("fillProfileForm: text-input DOB fallback fills month/day/year inputs", asy
 // Full signup flow with the profile step: login → code → profile →
 // waitlist → VPN bypass (reload → chat) → email change skipped (no
 // Settings button on the fake page).
-function signupFlowWithProfile({ profileStuck = false } = {}) {
+// profileSlowMs: delay the navigation away from the profile form
+// after submit (simulates a slow navigation — the form stays
+// showing for a while even though the submit went through).
+// profileCreatingMs: the submit button reads "Creating account…"
+// until the navigation lands (the live muse8 case — mid-submit,
+// not stuck).
+function signupFlowWithProfile({ profileStuck = false, profileSlowMs = 0, profileCreatingMs = 0 } = {}) {
   const { page, root, form, cont } = loginPage();
   let sentAt = null;
   const code = codeEl();
@@ -981,11 +1025,35 @@ function signupFlowWithProfile({ profileStuck = false } = {}) {
   };
   if (!profileStuck) {
     prof.cont.onClick = () => {
-      root.replaceChildren();
-      page.setState("https://muse.ai/", WAITLIST_TEXT);
+      if (profileCreatingMs) prof.cont.text = "Creating account…";
+      setTimeout(() => {
+        root.replaceChildren();
+        page.setState("https://muse.ai/", WAITLIST_TEXT);
+      }, profileSlowMs + profileCreatingMs);
     };
   }
   return { page, root, prof, sentAt: () => sentAt };
+}
+
+// Code accepted → the page is still loading ("unknown") for a while,
+// then the waitlist appears (or never, when stuck).
+function signupFlowUnknownThenWaitlist({ unknownMs = 0, stuck = false } = {}) {
+  const { page, form, cont } = loginPage();
+  let sentAt = null;
+  const code = codeEl();
+  const verify = new FakeEl({ tag: "button", attrs: { type: "submit" }, text: "Verify" });
+  cont.onClick = () => {
+    sentAt = Date.now();
+    setTimeout(() => form.replaceChildren(code, verify), 50);
+  };
+  verify.onClick = () => {
+    form.replaceChildren();
+    page.setState("https://muse.ai/", "Loading your account…");
+    if (!stuck) {
+      setTimeout(() => page.setState("https://muse.ai/", WAITLIST_TEXT), unknownMs);
+    }
+  };
+  return { page, sentAt: () => sentAt };
 }
 
 test("createAccount: profile form after the code is filled, then the waitlist branch runs", async () => {
@@ -1026,8 +1094,56 @@ test("createAccount: profile form after the code is filled, then the waitlist br
     assert.equal(vpnConnects, 1, "one VPN location tried");
     assert.ok(row.accessedAt, "chat reached after the bypass");
     assert.ok(row.createdAt, "createdAt recorded — the code was accepted");
-    // …then the email change is skipped (no Settings button here).
-    assert.equal(row.status, "created_needs_email_change");
+    // …and the run ends here — the account is created on the Gmail.
+    assert.equal(row.status, "created");
+  } finally {
+    restore();
+  }
+});
+
+test("createAccount: a profile form slow to navigate still continues to the waitlist (no false failure)", async () => {
+  // The live muse8 case (2026-12-01): the submit went through but
+  // the navigation was slow — the first snapshot still showed the
+  // profile form. The poll must wait it out instead of failing.
+  // The transition lands 3s after submit (after the 2s settle
+  // sleep), so the first poll still sees the form.
+  const { page, sentAt } = signupFlowWithProfile({ profileSlowMs: 3000 });
+  const logs = [];
+  let vpnConnects = 0;
+  const vpn = {
+    disconnect: async () => {},
+    connect: async () => {
+      vpnConnects++;
+    },
+  };
+  // The VPN reload lands on the chat.
+  page._onReload = async () => {
+    page.setState("https://muse.ai/", CHAT_TEXT);
+  };
+  const provider = recordingProvider([], () => ({
+    code: "399912",
+    dateMs: sentAt() + 50,
+    from: "notification@email.meta.com",
+    subject: "Use code 399912 to log in",
+  }));
+  const restore = stubPlaywright(page);
+  try {
+    const row = await createAccount({
+      ...SIGNUP_OPTS,
+      onLog: (m) => logs.push(m),
+      vpn,
+      vpnLocations: [{ id: "us-nyc", label: "US NYC" }],
+      otpProvider: provider,
+      profilePollIntervalMs: 50,
+      profilePollWindowMs: 5000,
+    });
+    assert.ok(
+      logs.some((m) => /Profile form still showing — waiting… \(\d+s\/\d+s\)/.test(m)),
+      "the poll waited instead of failing on the first snapshot — and every re-snapshot is logged with elapsed/total"
+    );
+    assert.equal(vpnConnects, 1, "one VPN location tried");
+    assert.ok(row.accessedAt, "chat reached after the bypass");
+    assert.equal(row.status, "created");
   } finally {
     restore();
   }
@@ -1050,6 +1166,9 @@ test("createAccount: a profile form that does not advance fails with the profile
           vpn: { disconnect: async () => {}, connect: async () => {} },
           vpnLocations: [{ id: "us-nyc", label: "US NYC" }],
           otpProvider: provider,
+          // Small poll window so the test need not wait the 30s default.
+          profilePollIntervalMs: 50,
+          profilePollWindowMs: 200,
         }),
       (err) => {
         assert.match(err.message, /Profile step did not advance/);
@@ -1060,4 +1179,389 @@ test("createAccount: a profile form that does not advance fails with the profile
   } finally {
     restore();
   }
+});
+
+test("createAccount in headed mode: the failure reason is logged before the leave-open hold finishes", async () => {
+  // The live muse8 case (2026-12-01): in headed mode the terminal
+  // showed only "Browser khula chhora hai…" — the reason only
+  // appeared in the runner's FAILED line after the hold ended.
+  // The FAILED line must print first, while the window is open.
+  const { page, sentAt } = signupFlowWithProfile({ profileStuck: true });
+  const logs = [];
+  const browser = new FakeBrowser(page); // stays connected: the hold waits
+  const provider = recordingProvider([], () => ({
+    code: "399912",
+    dateMs: sentAt() + 50,
+    from: "notification@email.meta.com",
+    subject: "Use code 399912 to log in",
+  }));
+  const restore = stubPlaywright(page, browser);
+  let pending;
+  try {
+    pending = createAccount({
+      ...SIGNUP_OPTS,
+      headed: true,
+      onLog: (m) => logs.push(m),
+      vpn: { disconnect: async () => {}, connect: async () => {} },
+      vpnLocations: [{ id: "us-nyc", label: "US NYC" }],
+      otpProvider: provider,
+      profilePollIntervalMs: 50,
+      profilePollWindowMs: 200,
+    });
+    // Wait for the FAILED line to appear while the hold is running.
+    // (The OTP + code-acceptance phase takes ~9s before the profile
+    // poll even starts, so the deadline must cover the whole flow —
+    // a 10s deadline expired before the FAILED line at ~11s.)
+    const deadline = Date.now() + 30000;
+    while (!logs.some((m) => /^FAILED: Profile step did not advance/.test(m))) {
+      if (Date.now() > deadline) break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    const failedAt = logs.findIndex((m) => /^FAILED: Profile step did not advance/.test(m));
+    const holdAt = logs.findIndex((m) => /Browser khula chhora hai/.test(m));
+    assert.ok(failedAt >= 0, "the failure reason was logged: " + JSON.stringify(logs));
+    assert.ok(holdAt >= 0, "the leave-open hold line was logged");
+    assert.ok(failedAt < holdAt, "the FAILED line came before the hold line");
+    assert.equal(browser.closed, 0, "browser still open — the hold has not finished");
+    // Now close the window: the hold ends and the error propagates.
+    browser.disconnect();
+    await assert.rejects(pending, (err) => {
+      assert.match(err.message, /Profile step did not advance/);
+      return true;
+    });
+    assert.equal(browser.closed, 1, "browser closed after the hold");
+  } finally {
+    // Never leave a headed hold hanging the file: if the flow is
+    // still in the hold, close the window so the run can finish.
+    if (browser.isConnected()) browser.disconnect();
+    if (pending) await pending.catch(() => {});
+    restore();
+  }
+});
+
+// ---------- disclosure screen (after the VPN reload) ----------
+// (2026-12-01, Hanzla from the live run: after the VPN reload a
+// disclosure appears — click Continue on it too.)
+
+test("createAccount: a disclosure screen after the VPN reload is dismissed via Continue and the flow reaches the chat", async () => {
+  const { page, root, sentAt } = signupFlowWithProfile();
+  const logs = [];
+  let vpnConnects = 0;
+  const vpn = {
+    disconnect: async () => {},
+    connect: async () => {
+      vpnConnects++;
+    },
+  };
+  const disc = disclosureFormEl();
+  // The VPN reload lands on the real disclosure page
+  // (muse.ai/access/disclosure); its Continue lands on the chat.
+  page._onReload = async () => {
+    root.replaceChildren(disc.form);
+    page.setState("https://muse.ai/access/disclosure", DISCLOSURE_TEXT);
+  };
+  disc.cont.onClick = () => {
+    root.replaceChildren();
+    page.setState("https://muse.ai/", CHAT_TEXT);
+  };
+  const provider = recordingProvider([], () => ({
+    code: "399912",
+    dateMs: sentAt() + 50,
+    from: "notification@email.meta.com",
+    subject: "Use code 399912 to log in",
+  }));
+  const restore = stubPlaywright(page);
+  try {
+    const row = await createAccount({
+      ...SIGNUP_OPTS,
+      onLog: (m) => logs.push(m),
+      vpn,
+      vpnLocations: [{ id: "us-nyc", label: "US NYC" }],
+      otpProvider: provider,
+    });
+    assert.equal(disc.cont.clicked, 1, "the disclosure Continue was clicked once");
+    assert.ok(logs.some((m) => /Disclosure showing — continuing/.test(m)), "the disclosure was logged");
+    assert.equal(vpnConnects, 1, "one VPN location tried");
+    assert.ok(row.accessedAt, "chat reached after the disclosure");
+    assert.equal(row.status, "created");
+  } finally {
+    restore();
+  }
+});
+
+test("createAccount: a disclosure that does not advance after Continue fails with the disclosure error", async () => {
+  const { page, root, sentAt } = signupFlowWithProfile();
+  const vpn = { disconnect: async () => {}, connect: async () => {} };
+  const disc = disclosureFormEl();
+  page._onReload = async () => {
+    root.replaceChildren(disc.form);
+    page.setState("https://muse.ai/access/disclosure", DISCLOSURE_TEXT);
+  };
+  // No onClick on Continue: the disclosure stays showing.
+  const provider = recordingProvider([], () => ({
+    code: "399912",
+    dateMs: sentAt() + 50,
+    from: "notification@email.meta.com",
+    subject: "Use code 399912 to log in",
+  }));
+  const restore = stubPlaywright(page);
+  try {
+    await assert.rejects(
+      () =>
+        createAccount({
+          ...SIGNUP_OPTS,
+          vpn,
+          vpnLocations: [{ id: "us-nyc", label: "US NYC" }],
+          otpProvider: provider,
+        }),
+      (err) => {
+        assert.match(err.message, /Disclosure did not advance/);
+        assert.match(err.message, /Continue/, "inventory shows the disclosure Continue button");
+        return true;
+      }
+    );
+  } finally {
+    restore();
+  }
+});
+
+test("createAccount: no profile form after the code goes straight to the waitlist (profile step skipped)", async () => {
+  // The profile step stays CONDITIONAL: when the page goes straight
+  // to the waitlist, no profile form is ever waited for and the
+  // flow goes straight to the VPN bypass.
+  const { page, sentAt } = signupFlowDirectWaitlist();
+  const logs = [];
+  let vpnConnects = 0;
+  const vpn = {
+    disconnect: async () => {},
+    connect: async () => {
+      vpnConnects++;
+    },
+  };
+  page._onReload = async () => {
+    page.setState("https://muse.ai/", CHAT_TEXT);
+  };
+  const provider = recordingProvider([], () => ({
+    code: "399912",
+    dateMs: sentAt() + 50,
+    from: "notification@email.meta.com",
+    subject: "Use code 399912 to log in",
+  }));
+  const restore = stubPlaywright(page);
+  try {
+    const row = await createAccount({
+      ...SIGNUP_OPTS,
+      onLog: (m) => logs.push(m),
+      vpn,
+      vpnLocations: [{ id: "us-nyc", label: "US NYC" }],
+      otpProvider: provider,
+    });
+    assert.ok(!logs.some((m) => /Profile form is showing/.test(m)), "the profile step never ran");
+    assert.equal(vpnConnects, 1, "went straight to the VPN bypass");
+    assert.ok(row.accessedAt, "chat reached after the bypass");
+    assert.equal(row.status, "created");
+  } finally {
+    restore();
+  }
+});
+
+test("createAccount: a profile submit still showing 'Creating account…' waits instead of failing", async () => {
+  // The live muse8 case (2026-12-01): the submit button read
+  // "Creating account…" when the snapshot ran — mid-submit, not stuck.
+  const { page, prof, sentAt } = signupFlowWithProfile({ profileCreatingMs: 3000 });
+  const logs = [];
+  let vpnConnects = 0;
+  const vpn = {
+    disconnect: async () => {},
+    connect: async () => {
+      vpnConnects++;
+    },
+  };
+  page._onReload = async () => {
+    page.setState("https://muse.ai/", CHAT_TEXT);
+  };
+  const provider = recordingProvider([], () => ({
+    code: "399912",
+    dateMs: sentAt() + 50,
+    from: "notification@email.meta.com",
+    subject: "Use code 399912 to log in",
+  }));
+  const restore = stubPlaywright(page);
+  try {
+    const row = await createAccount({
+      ...SIGNUP_OPTS,
+      onLog: (m) => logs.push(m),
+      vpn,
+      vpnLocations: [{ id: "us-nyc", label: "US NYC" }],
+      otpProvider: provider,
+      profilePollIntervalMs: 50,
+      profilePollWindowMs: 5000,
+    });
+    assert.ok(
+      logs.some((m) => /Account is still being created — waiting… \(\d+s\/\d+s\)/.test(m)),
+      "the poll waited out the mid-submit state"
+    );
+    assert.equal(prof.cont.clicked, 1, "profile submitted once");
+    assert.equal(vpnConnects, 1, "one VPN location tried");
+    assert.ok(row.accessedAt, "chat reached after the bypass");
+    assert.equal(row.status, "created");
+  } finally {
+    restore();
+  }
+});
+
+test("createAccount: an 'unknown' page right after the code waits, then continues to the waitlist", async () => {
+  // The live muse9 case (2026-12-01): "unknown" right after the code
+  // with no profile form — the page had simply not settled yet.
+  // Waitlist after 7s — after the ~5s code-acceptance phase, so the first
+  // post-code snapshot sees "unknown" and the poll must run.
+  const { page, sentAt } = signupFlowUnknownThenWaitlist({ unknownMs: 7000 });
+  const logs = [];
+  let vpnConnects = 0;
+  const vpn = {
+    disconnect: async () => {},
+    connect: async () => {
+      vpnConnects++;
+    },
+  };
+  page._onReload = async () => {
+    page.setState("https://muse.ai/", CHAT_TEXT);
+  };
+  const provider = recordingProvider([], () => ({
+    code: "399912",
+    dateMs: sentAt() + 50,
+    from: "notification@email.meta.com",
+    subject: "Use code 399912 to log in",
+  }));
+  const restore = stubPlaywright(page);
+  try {
+    const row = await createAccount({
+      ...SIGNUP_OPTS,
+      onLog: (m) => logs.push(m),
+      vpn,
+      vpnLocations: [{ id: "us-nyc", label: "US NYC" }],
+      otpProvider: provider,
+      profilePollIntervalMs: 50,
+      profilePollWindowMs: 5000,
+    });
+    assert.ok(
+      logs.some((m) => /After signup: unknown — waiting… \(\d+s\/\d+s\)/.test(m)),
+      "the poll waited for the page to settle"
+    );
+    assert.equal(vpnConnects, 1, "one VPN location tried");
+    assert.ok(row.accessedAt, "chat reached after the bypass");
+    assert.equal(row.status, "created");
+  } finally {
+    restore();
+  }
+});
+
+test("createAccount: an 'unknown' page that never resolves fails with the inventory + page text", async () => {
+  const { page, sentAt } = signupFlowUnknownThenWaitlist({ stuck: true });
+  const provider = recordingProvider([], () => ({
+    code: "399912",
+    dateMs: sentAt() + 50,
+    from: "notification@email.meta.com",
+    subject: "Use code 399912 to log in",
+  }));
+  const restore = stubPlaywright(page);
+  try {
+    await assert.rejects(
+      () =>
+        createAccount({
+          ...SIGNUP_OPTS,
+          vpn: { disconnect: async () => {}, connect: async () => {} },
+          vpnLocations: [{ id: "us-nyc", label: "US NYC" }],
+          otpProvider: provider,
+          profilePollIntervalMs: 50,
+          profilePollWindowMs: 200,
+        }),
+      (err) => {
+        assert.match(err.message, /Signup did not reach the chat or the waitlist/);
+        assert.match(err.message, /Inputs:/, "error carries the page inventory");
+        assert.match(err.message, /Page text:/, "error carries the page text");
+        assert.match(err.message, /Loading your account/, "page text shows the mystery screen");
+        return true;
+      }
+    );
+  } finally {
+    restore();
+  }
+});
+
+// ---------- poll logging: every re-snapshot prints (2026-12-01 "sare logs print") ----------
+
+// Minimal fake page for the poll helpers: pageSnapshot only needs
+// url()/title()/evaluate() returning the page text, pageInventory
+// uses the same evaluate() with a querySelectorAll function.
+function textPage(texts, buttons) {
+  let snap = 0;
+  return {
+    url: () => "https://muse.ai/",
+    title: async () => "",
+    evaluate: async (fn) => {
+      if (String(fn).includes("querySelectorAll")) {
+        return { inputs: [], buttons: buttons || [] };
+      }
+      return texts[Math.min(snap++, texts.length - 1)];
+    },
+  };
+}
+
+test("waitForProfileAdvance: every re-snapshot is logged with elapsed/total", async () => {
+  const logs = [];
+  const page = textPage([
+    "First name Last name Date of birth",
+    "First name Last name Date of birth",
+    "Join the waitlist",
+  ]);
+  const state = await waitForProfileAdvance({
+    page,
+    onLog: (m) => logs.push(m),
+    isStopped: () => false,
+    intervalMs: 10,
+    windowMs: 1000,
+  });
+  assert.equal(state.state, "waitlist", "the poll returns the first non-profile state");
+  const waiting = logs.filter((m) => /Profile form still showing — waiting… \(\d+s\/\d+s\)/.test(m));
+  assert.equal(waiting.length, 2, "one log line per re-snapshot that still shows the form: " + JSON.stringify(logs));
+});
+
+test("waitForProfileAdvance: a 'Creating…' submit button logs that the account is still being created", async () => {
+  const logs = [];
+  const page = textPage(
+    [
+      "First name Last name Date of birth",
+      "First name Last name Date of birth",
+      "Join the waitlist",
+    ],
+    ["button|submit|||Creating account…"]
+  );
+  const state = await waitForProfileAdvance({
+    page,
+    onLog: (m) => logs.push(m),
+    isStopped: () => false,
+    intervalMs: 10,
+    windowMs: 1000,
+  });
+  assert.equal(state.state, "waitlist");
+  assert.ok(
+    logs.some((m) => /Account is still being created — waiting… \(\d+s\/\d+s\)/.test(m)),
+    "mid-submit wording with elapsed/total: " + JSON.stringify(logs)
+  );
+});
+
+test("waitForKnownState: every re-snapshot is logged with elapsed/total", async () => {
+  const logs = [];
+  const page = textPage(["Loading…", "Loading…", "Join the waitlist"]);
+  const state = await waitForKnownState({
+    page,
+    onLog: (m) => logs.push(m),
+    isStopped: () => false,
+    intervalMs: 10,
+    windowMs: 1000,
+  });
+  assert.equal(state.state, "waitlist", "the poll returns the first known state");
+  const waiting = logs.filter((m) => /After signup: unknown — waiting… \(\d+s\/\d+s\)/.test(m));
+  assert.equal(waiting.length, 2, "one log line per re-snapshot that is still unknown: " + JSON.stringify(logs));
 });

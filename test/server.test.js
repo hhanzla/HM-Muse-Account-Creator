@@ -29,7 +29,6 @@ const { loadResults } = require("../lib/results");
 // No browser, no tunnel: the run just records "created" rows.
 runner._createFn = async (opts) => ({
   gmail: opts.gmail,
-  domainMail: opts.domainMail,
   createdAt: "2026-12-01T06:00:00.000Z",
   accessedAt: "2026-12-01T06:01:00.000Z",
   status: "created",
@@ -71,7 +70,7 @@ test("invalid gap values are rejected with 400 and no run starts", async () => {
   for (let i = 0; i < bad.length; i++) {
     const { status, body } = await postStart({
       gmail: "g@gmail.com",
-      mails: [`badgap${i}@x.com`],
+      count: 1,
       countries: ["us"],
       ...bad[i],
     });
@@ -81,25 +80,12 @@ test("invalid gap values are rejected with 400 and no run starts", async () => {
   }
 });
 
-test("a batch naming a sale account is refused with 400", async () => {
-  const { status, body } = await postStart({
-    gmail: "g@gmail.com",
-    mails: ["muse8upmd@myyportfolio.cyou", "muse14uoun@myyportfolio.cyou"],
-    countries: ["us"],
-    gapMinSec: 0,
-    gapMaxSec: 0,
-  });
-  assert.equal(status, 400);
-  assert.match(String(body.error || ""), /muse14uoun@myyportfolio\.cyou/);
-  assert.match(String(body.error || ""), /sale/i);
-  assert.equal(runner.running, false);
-});
-
 test("gap 0/0 starts a batch that runs back to back", async () => {
   const started = Date.now();
+  const before = loadResults().length;
   const { status } = await postStart({
     gmail: "g@gmail.com",
-    mails: ["gap0a@x.com", "gap0b@x.com"],
+    count: 2,
     countries: ["us"],
     gapMinSec: 0,
     gapMaxSec: 0,
@@ -108,20 +94,22 @@ test("gap 0/0 starts a batch that runs back to back", async () => {
   await runner._runPromise;
   const elapsed = Date.now() - started;
   assert.ok(elapsed < 2000, "gap-0 run took " + elapsed + "ms, expected < 2000ms");
-  const rows = loadResults().filter((r) => r.domainMail.startsWith("gap0"));
+  const rows = loadResults().slice(before);
   assert.equal(rows.length, 2);
   assert.ok(rows.every((r) => r.status === "created"));
+  assert.ok(rows.every((r) => !("domainMail" in r)), "no domainMail field — the flow has no domain mail");
 });
 
 test("no gap fields falls back to the .env gap", async () => {
+  const before = loadResults().length;
   const { status } = await postStart({
     gmail: "g@gmail.com",
-    mails: ["gapenv@x.com"],
+    count: 1,
     countries: ["us"],
   });
   assert.equal(status, 202);
   await runner._runPromise;
-  const rows = loadResults().filter((r) => r.domainMail === "gapenv@x.com");
+  const rows = loadResults().slice(before);
   assert.equal(rows.length, 1);
   assert.equal(rows[0].status, "created");
 });
@@ -136,7 +124,7 @@ test("headed: true is accepted and forwarded to the run", async () => {
   try {
     const { status, body } = await postStart({
       gmail: "g@gmail.com",
-      mails: ["headed1@x.com"],
+      count: 1,
       countries: ["us"],
       headed: true,
       gapMinSec: 0,
@@ -165,4 +153,26 @@ test("the form defaults the gap to 0/0", () => {
   assert.match(html, /id="gap-max"[^>]*value="0"/);
   assert.ok(html.includes("gapMinSec"));
   assert.ok(html.includes("gapMaxSec"));
+});
+
+test("invalid count values are rejected with 400 and no run starts", async () => {
+  const bad = [0, 101, 1.5, "abc"];
+  for (const count of bad) {
+    const { status, body } = await postStart({ gmail: "g@gmail.com", count, countries: ["us"] });
+    assert.equal(status, 400, "count " + JSON.stringify(count) + " should be 400, got " + status);
+    assert.match(String(body.error || ""), /how many/i);
+    assert.equal(runner.running, false);
+  }
+});
+
+test("the form exposes only the creation controls", () => {
+  const html = fs.readFileSync(path.join(__dirname, "..", "public", "index.html"), "utf8");
+  assert.ok(!html.includes('id="mails"'), "no leftover mails textarea");
+  assert.ok(!html.includes("fill-next"), "no fill-next button");
+  assert.ok(!html.includes("connect-forward"), "no second Gmail connect button");
+  assert.ok(!html.includes("/api/mails/next"), "no mails endpoint call");
+  assert.ok(html.includes('id="count"'), "how-many input stays");
+  assert.ok(html.includes("count,"), "the batch sends a count, not mails");
+  assert.ok(html.includes('id="log"'), "logs sidebar stays");
+  assert.ok(html.includes("layout"), "two-column layout");
 });

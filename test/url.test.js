@@ -79,6 +79,72 @@ test("classifyCreationPage: profile beats the waitlist text", () => {
   assert.equal(r.state, "profile");
 });
 
+test("classifyCreationPage: disclosure by URL (the real /access/disclosure page)", () => {
+  // Hanzla's screenshot (1 Dec 2026): muse.ai/access/disclosure,
+  // "Get started with Muse", two sections, terms footer, one
+  // Continue button.
+  const r = classifyCreationPage({
+    url: "https://muse.ai/access/disclosure",
+    title: "",
+    text: "Get started with Muse Your personal AI agent Hand off tasks, from sorting your inbox to booking a reservation. Muse keeps working while you get on with your day. You're in control Your agent can send messages, purchase, and act in connected apps with your approval. Review its work, as mistakes can happen. By continuing, you agree to the Muse Terms and Meta's AI Terms, which include important information about your rights and responsibilities. Learn more about Muse's approach to privacy in the Muse Privacy Policy. Continue",
+  });
+  assert.equal(r.state, "disclosure");
+});
+
+test("classifyCreationPage: disclosure by heading + Continue (no /disclosure in URL)", () => {
+  const r = classifyCreationPage({
+    url: "https://muse.ai/access",
+    title: "",
+    text: "Get started with Muse Your personal AI agent Continue",
+  });
+  assert.equal(r.state, "disclosure");
+});
+
+test("classifyCreationPage: disclosure (disclosure + Continue)", () => {
+  const r = classifyCreationPage({
+    url: "https://muse.ai/access",
+    title: "",
+    text: "Important disclosure about Muse — please read. Continue",
+  });
+  assert.equal(r.state, "disclosure");
+});
+
+test("classifyCreationPage: disclosure needs BOTH signals", () => {
+  // "Disclosure" with no Continue button → unknown, not disclosure.
+  assert.equal(
+    classifyCreationPage({ url: "https://muse.ai/access", title: "", text: "Disclosure: please read this." }).state,
+    "unknown"
+  );
+  // "Continue" with no disclosure word → not disclosure (login here).
+  assert.equal(
+    classifyCreationPage({ url: "https://muse.ai/", title: "", text: "Log in to Muse to continue" }).state,
+    "login"
+  );
+});
+
+test("classifyCreationPage: disclosure never fires on chat / waitlist / profile text", () => {
+  assert.equal(
+    classifyCreationPage({ url: "https://muse.ai/", title: "Muse", text: "Ask Muse anything… New chat" }).state,
+    "alive"
+  );
+  assert.equal(
+    classifyCreationPage({
+      url: "https://muse.ai/",
+      title: "",
+      text: "You're on the waitlist. We'll let you know when you can join.",
+    }).state,
+    "waitlist"
+  );
+  assert.equal(
+    classifyCreationPage({
+      url: "https://muse.ai/",
+      title: "",
+      text: "Tell us about yourself — First name, Last name, Date of birth. Continue.",
+    }).state,
+    "profile"
+  );
+});
+
 test("classifyCreationPage: unknown when nothing matches", () => {
   const r = classifyCreationPage({ url: "https://muse.ai/", title: "", text: "Something entirely different." });
   assert.equal(r.state, "unknown");
