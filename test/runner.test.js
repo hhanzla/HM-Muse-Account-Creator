@@ -120,6 +120,62 @@ test("a working location that fails later in the run is dropped", async () => {
   assert.ok(runner.failedLocations.has("us-nyc"));
 });
 
+test("headed is forwarded to the create function (checkbox), and CREATOR_HEADED=1 is the env fallback", async () => {
+  const locations = [
+    { id: "us-nyc", label: "US NYC", country: "us", file: "nyc.ovpn", files: ["nyc.ovpn"] },
+  ];
+  const seen = [];
+  const createFn = async (opts) => {
+    seen.push(opts.headed);
+    return {
+      gmail: opts.gmail,
+      domainMail: opts.domainMail,
+      createdAt: "2026-12-01T06:00:00.000Z",
+      accessedAt: "2026-12-01T06:01:00.000Z",
+      status: "created",
+      error: "",
+      vpnLocation: "us-nyc",
+    };
+  };
+  const vpnFactory = () => ({ locations: () => locations, disconnect: async () => {} });
+
+  // Explicit headed: true from the form.
+  process.env.CREATOR_RESULTS_FILE = path.join(tmpDir, "results-headed.json");
+  delete require.cache[require.resolve("../lib/results")];
+  delete require.cache[require.resolve("../lib/runner")];
+  const { Runner: RunnerHeaded } = require("../lib/runner");
+  const runner = new RunnerHeaded({ createFn, vpnFactory });
+  assert.equal(runner.start({ mails: ["k@x.com"], gmail: "g@gmail.com", headed: true }), true);
+  await runner._runPromise;
+  assert.deepEqual(seen, [true]);
+  assert.equal(runner.headed, true);
+
+  // No flag + env set: the env fallback opts in.
+  process.env.CREATOR_HEADED = "1";
+  process.env.CREATOR_RESULTS_FILE = path.join(tmpDir, "results-headed-env.json");
+  delete require.cache[require.resolve("../lib/results")];
+  delete require.cache[require.resolve("../lib/runner")];
+  const { Runner: RunnerEnv } = require("../lib/runner");
+  const runnerEnv = new RunnerEnv({ createFn, vpnFactory });
+  try {
+    assert.equal(runnerEnv.start({ mails: ["l@x.com"], gmail: "g@gmail.com" }), true);
+    await runnerEnv._runPromise;
+    assert.deepEqual(seen, [true, true]);
+  } finally {
+    delete process.env.CREATOR_HEADED;
+  }
+
+  // No flag + no env: headless.
+  process.env.CREATOR_RESULTS_FILE = path.join(tmpDir, "results-headless.json");
+  delete require.cache[require.resolve("../lib/results")];
+  delete require.cache[require.resolve("../lib/runner")];
+  const { Runner: RunnerHeadless } = require("../lib/runner");
+  const runnerHeadless = new RunnerHeadless({ createFn, vpnFactory });
+  assert.equal(runnerHeadless.start({ mails: ["m@x.com"], gmail: "g@gmail.com" }), true);
+  await runnerHeadless._runPromise;
+  assert.deepEqual(seen, [true, true, false]);
+});
+
 test("gap 0/0 skips the wait entirely — accounts run back to back", async () => {
   const locations = [
     { id: "us-nyc", label: "US NYC", country: "us", file: "nyc.ovpn", files: ["nyc.ovpn"] },

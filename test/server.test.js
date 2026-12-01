@@ -126,6 +126,39 @@ test("no gap fields falls back to the .env gap", async () => {
   assert.equal(rows[0].status, "created");
 });
 
+test("headed: true is accepted and forwarded to the run", async () => {
+  const seen = [];
+  const prev = runner._createFn;
+  runner._createFn = async (opts) => {
+    seen.push(opts.headed);
+    return prev(opts);
+  };
+  try {
+    const { status, body } = await postStart({
+      gmail: "g@gmail.com",
+      mails: ["headed1@x.com"],
+      countries: ["us"],
+      headed: true,
+      gapMinSec: 0,
+      gapMaxSec: 0,
+    });
+    assert.equal(status, 202);
+    assert.equal(body.headed, true);
+    await runner._runPromise;
+    assert.deepEqual(seen, [true]);
+  } finally {
+    runner._createFn = prev;
+  }
+});
+
+test("the form has a headed checkbox, off by default, sent with the batch", () => {
+  const html = fs.readFileSync(path.join(__dirname, "..", "public", "index.html"), "utf8");
+  assert.match(html, /<input type="checkbox" id="headed">/);
+  assert.ok(html.includes("Browser window dikhao"));
+  assert.ok(!/id="headed"[^>]*checked/.test(html), "unchecked by default");
+  assert.ok(html.includes('headed: $("headed").checked'));
+});
+
 test("the form defaults the gap to 0/0", () => {
   const html = fs.readFileSync(path.join(__dirname, "..", "public", "index.html"), "utf8");
   assert.match(html, /id="gap-min"[^>]*value="0"/);

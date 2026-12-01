@@ -24,6 +24,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const Module = require("node:module");
+const { EventEmitter } = require("node:events");
 const {
   createAccount,
   changeEmail,
@@ -31,6 +32,11 @@ const {
   findCodeInput,
   submitFormForInput,
   waitForCodeInput,
+  launchOptions,
+  isHeadedEnv,
+  waitForBrowserClosed,
+  HEADED_SLOW_MO_MS,
+  HEADED_LEAVE_OPEN_TIMEOUT_MS,
 } = require("../lib/creator");
 const { pickLatestOtp } = require("../lib/otp");
 
@@ -176,6 +182,9 @@ class FakeLocator {
   async press(key) {
     if (this._els[0]) this._els[0].press(key);
   }
+  async inputValue() {
+    return this._els[0] ? this._els[0].value : "";
+  }
   locator(sub) {
     if (typeof sub === "string" && sub.startsWith("xpath=ancestor::form")) {
       const form = this._els[0] ? this._els[0].closest("form") : null;
@@ -192,10 +201,14 @@ class FakePage {
     this._root = root;
     this._url = url;
     this._bodyText = bodyText;
+    this.waitedStates = [];
     this.keyboard = { press: async () => {} };
   }
   url() {
     return this._url;
+  }
+  async waitForLoadState(state) {
+    this.waitedStates.push(state);
   }
   setState(url, bodyText) {
     this._url = url;
@@ -375,9 +388,79 @@ test("waitForCodeInput: throws naming the clicked button when the form never adv
       assert.match(err.message, /Continue/);
       assert.match(err.message, /never advanced/);
       assert.match(err.message, /muse\.ai/);
+      // No fill happened in this test, so the field holds nothing.
+      assert.match(err.message, /Email field still has a value: no/);
       return true;
     }
   );
+});
+
+test("waitForCodeInput: the timeout error reports the email value as present when the fill stuck", async () => {
+  const { page } = loginPage();
+  const emailInput = await findEmailInput(page);
+  await emailInput.fill("creator@example.com");
+  const clicked = await submitFormForInput(page, emailInput, SUBMIT_RE);
+  assert.equal(clicked, "Continue");
+  await assert.rejects(
+    () =>
+      waitForCodeInput(page, emailInput, {
+        submittedLabel: clicked,
+        timeoutMs: 200,
+        retryAfterMs: 50,
+        pollMs: 10,
+      }),
+    (err) => {
+      assert.match(err.message, /never advanced/);
+      assert.match(err.message, /Email field still has a value: yes/);
+      return true;
+    }
+  );
+});
+
+test("waitForCodeInput: a submit that lands before hydration is re-clicked after hydration and finds the code input", async () => {
+  const { page, form, email, cont } = loginPage();
+  const code = codeEl();
+  let clicks = 0;
+  // The first click lands before hydration (does nothing); the
+  // second click — after hydration — advances the form.
+  cont.onClick = () => {
+    clicks++;
+    if (clicks >= 2) form.replaceChildren(code);
+  };
+  const emailInput = await findEmailInput(page);
+  const clicked = await submitFormForInput(page, emailInput, SUBMIT_RE);
+  assert.equal(clicked, "Continue");
+  const found = await waitForCodeInput(page, emailInput, {
+    submittedLabel: clicked,
+    resubmit: () => submitFormForInput(page, emailInput, SUBMIT_RE),
+    timeoutMs: 1000,
+    retryAfterMs: 50,
+    pollMs: 10,
+  });
+  assert.equal(found.kind, "single");
+  assert.equal(clicks, 2, "submit clicked twice: once before hydration, once after");
+  assert.equal(email.enterPressed, 0, "no Enter needed — the re-click already advanced the form");
+});
+
+test("waitForCodeInput: when the re-click does not advance the form, Enter is still pressed once", async () => {
+  const { page, form, email } = loginPage();
+  const code = codeEl();
+  // The submit button does nothing at all; Enter in the email field advances the form.
+  email.onEnter = () => {
+    form.replaceChildren(code);
+  };
+  const emailInput = await findEmailInput(page);
+  const clicked = await submitFormForInput(page, emailInput, SUBMIT_RE);
+  assert.equal(clicked, "Continue");
+  const found = await waitForCodeInput(page, emailInput, {
+    submittedLabel: clicked,
+    resubmit: () => submitFormForInput(page, emailInput, SUBMIT_RE),
+    timeoutMs: 1000,
+    retryAfterMs: 50,
+    pollMs: 10,
+  });
+  assert.equal(found.kind, "single");
+  assert.equal(email.enterPressed, 1, "Enter pressed exactly once");
 });
 
 // ---------- OTP cutoff: captured BEFORE the submit ----------
@@ -385,12 +468,19 @@ test("waitForCodeInput: throws naming the clicked button when the form never adv
 // Stub the `playwright` module createAccount requires lazily, so the
 // whole signup flow runs against the fake page. Works whether or not
 // the real package is installed (it is not, in this VM).
-function stubPlaywright(page) {
+// `browser` is an optional fake Browser (see FakeBrowser) — the
+// default is already "disconnected", so a headed failure never hangs
+// a test on the leave-open wait.
+function stubPlaywright(page, browser) {
+  const fakeBrowser = browser || {
+    newContext: async () => ({ newPage: async () => page }),
+    close: async () => {},
+    isConnected: () => false,
+    on: () => {},
+    off: () => {},
+  };
   const fakeChromium = {
-    launch: async () => ({
-      newContext: async () => ({ newPage: async () => page }),
-      close: async () => {},
-    }),
+    launch: async () => fakeBrowser,
   };
   const origLoad = Module._load;
   Module._load = function (request, parent, isMain) {
@@ -400,6 +490,30 @@ function stubPlaywright(page) {
   return () => {
     Module._load = origLoad;
   };
+}
+
+// A fake Playwright Browser: an EventEmitter with isConnected().
+class FakeBrowser extends EventEmitter {
+  constructor(page) {
+    super();
+    this._page = page;
+    this._connected = true;
+    this.closed = 0;
+  }
+  isConnected() {
+    return this._connected;
+  }
+  disconnect() {
+    this._connected = false;
+    this.emit("disconnected");
+  }
+  async close() {
+    this.closed++;
+    this._connected = false;
+  }
+  async newContext() {
+    return { newPage: async () => this._page };
+  }
 }
 
 // A login page whose Continue click "sends" the OTP mail at click time
@@ -464,6 +578,7 @@ test("createAccount: a code sent at submit time is picked (cutoff is before the 
       seen[0].getTime() <= sentAt(),
       "cutoff (" + seen[0].toISOString() + ") predates the sent code"
     );
+    assert.ok(page.waitedStates.includes("networkidle"), "page settled (network idle) before the form was touched");
   } finally {
     restore();
   }
@@ -534,4 +649,168 @@ test("changeEmail: a code sent at the email-change submit is picked (cutoff is b
   assert.equal(out.changed, true);
   assert.equal(seen.length, 1);
   assert.ok(seen[0].getTime() <= sentAt, "cutoff predates the sent code");
+});
+
+// ---------- settle wait + value-stick check ----------
+
+test("createAccount: a form that hydrates while the page settles submits on the first click", async () => {
+  const { page, form, cont } = loginPage();
+  const code = codeEl();
+  const verify = new FakeEl({ tag: "button", attrs: { type: "submit" }, text: "Verify" });
+  let hydrated = false;
+  // Hydration completes while the page settles (network idle).
+  page.waitForLoadState = async (state) => {
+    page.waitedStates.push(state);
+    await new Promise((r) => setTimeout(r, 30));
+    hydrated = true;
+  };
+  cont.onClick = () => {
+    // Before hydration the click does nothing; after it, the form advances.
+    if (hydrated) setTimeout(() => form.replaceChildren(code, verify), 10);
+  };
+  verify.onClick = () => {
+    form.replaceChildren();
+    page.setState("https://muse.ai/", "Ask Muse anything — new chat");
+  };
+  const provider = recordingProvider([], () => ({
+    code: "399912",
+    dateMs: Date.now(),
+    from: "notification@email.meta.com",
+    subject: "Use code 399912 to log in",
+  }));
+  const restore = stubPlaywright(page);
+  try {
+    const row = await createAccount({ ...SIGNUP_OPTS, otpProvider: provider });
+    assert.equal(row.status, "created_needs_email_change");
+    assert.ok(row.createdAt, "createdAt recorded — the first click landed after hydration");
+    assert.ok(page.waitedStates.includes("networkidle"));
+  } finally {
+    restore();
+  }
+});
+
+test("createAccount: an email value that does not stick fails with a clear error", async () => {
+  const { page, email } = loginPage();
+  email.fill = () => {}; // the form swallows the value (not hydrated)
+  const restore = stubPlaywright(page);
+  try {
+    await assert.rejects(
+      () =>
+        createAccount({
+          ...SIGNUP_OPTS,
+          otpProvider: async () => {
+            throw new Error("must not be called");
+          },
+        }),
+      (err) => {
+        assert.match(err.message, /would not stay in the field/);
+        return true;
+      }
+    );
+  } finally {
+    restore();
+  }
+});
+
+// ---------- headed mode ----------
+
+test("launchOptions: headed gives a visible browser with slowMo; headless has no slowMo", async () => {
+  const prev = process.env.CREATOR_HEADED;
+  delete process.env.CREATOR_HEADED;
+  try {
+    const headed = launchOptions({ headed: true });
+    assert.equal(headed.headless, false);
+    assert.equal(headed.slowMo, HEADED_SLOW_MO_MS);
+    const headless = launchOptions({ headed: false });
+    assert.equal(headless.headless, true);
+    assert.equal("slowMo" in headless, false, "headless runs stay exactly as fast as before");
+    const def = launchOptions({});
+    assert.equal(def.headless, true, "env unset + no flag = headless");
+  } finally {
+    if (prev === undefined) delete process.env.CREATOR_HEADED;
+    else process.env.CREATOR_HEADED = prev;
+  }
+});
+
+test("launchOptions: CREATOR_HEADED=1 is the env fallback when no flag is passed", async () => {
+  const prev = process.env.CREATOR_HEADED;
+  process.env.CREATOR_HEADED = "1";
+  try {
+    assert.equal(launchOptions({}).headless, false);
+    assert.equal(launchOptions().headless, false);
+    assert.equal(launchOptions({ headed: false }).headless, true, "an explicit false wins over env");
+    assert.equal(isHeadedEnv(), true);
+  } finally {
+    if (prev === undefined) delete process.env.CREATOR_HEADED;
+    else process.env.CREATOR_HEADED = prev;
+  }
+});
+
+test("waitForBrowserClosed: returns at once when the browser is already disconnected", async () => {
+  const b = new FakeBrowser(null);
+  b.disconnect();
+  const logs = [];
+  await waitForBrowserClosed(b, { timeoutMs: 1000, onLog: (m) => logs.push(m) });
+  assert.equal(logs.length, 0, "no leave-open line when already closed");
+});
+
+test("waitForBrowserClosed: waits until the window is closed, then resolves", async () => {
+  const b = new FakeBrowser(null);
+  const logs = [];
+  const p = waitForBrowserClosed(b, { timeoutMs: 5000, onLog: (m) => logs.push(m) });
+  assert.ok(logs.some((m) => /Browser khula chhora hai/.test(m)), "the leave-open line is logged");
+  setTimeout(() => b.disconnect(), 30);
+  await p;
+  assert.equal(b.isConnected(), false);
+});
+
+test("waitForBrowserClosed: resolves on the timeout when the window stays open", async () => {
+  const b = new FakeBrowser(null);
+  const started = Date.now();
+  await waitForBrowserClosed(b, { timeoutMs: 50 });
+  assert.ok(Date.now() - started < 2000, "resolved on the timeout");
+  assert.equal(b.isConnected(), true, "still open — the caller closes it afterwards");
+});
+
+test("waitForBrowserClosed: a Stop ends the wait early", async () => {
+  const b = new FakeBrowser(null);
+  let stopped = false;
+  const p = waitForBrowserClosed(b, { timeoutMs: 5000, isStopped: () => stopped });
+  setTimeout(() => {
+    stopped = true;
+  }, 30);
+  const started = Date.now();
+  await p;
+  assert.ok(Date.now() - started < 2000, "stop cut the wait short");
+});
+
+test("createAccount in headed mode: on failure the browser is left for inspection, then closed, and the error still propagates", async () => {
+  const { page, email } = loginPage();
+  email.fill = () => {}; // the value never sticks — fails before any submit
+  const browser = new FakeBrowser(page);
+  browser.disconnect(); // window already closed: the leave-open wait returns at once
+  const restore = stubPlaywright(page, browser);
+  try {
+    await assert.rejects(
+      () =>
+        createAccount({
+          ...SIGNUP_OPTS,
+          headed: true,
+          otpProvider: async () => {
+            throw new Error("must not be called");
+          },
+        }),
+      (err) => {
+        assert.match(err.message, /would not stay in the field/);
+        return true;
+      }
+    );
+    assert.equal(browser.closed, 1, "browser closed after the (instant) leave-open wait");
+  } finally {
+    restore();
+  }
+});
+
+test("HEADED_LEAVE_OPEN_TIMEOUT_MS is 5 minutes", () => {
+  assert.equal(HEADED_LEAVE_OPEN_TIMEOUT_MS, 5 * 60 * 1000);
 });
