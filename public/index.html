@@ -52,11 +52,11 @@
 <body>
 <div class="wrap">
   <h1>HM Muse Account Creator</h1>
-  <p class="sub">Creates Muse accounts on this laptop, on the Gmail itself. Results go to <code>data/results.json</code>.</p>
+  <p class="sub">Creates Muse accounts on this laptop, one per mail from <code>email.txt</code>. Results go to <code>data/results.json</code>.</p>
 
   <div class="cards">
     <div class="card"><div class="label">Run</div><div class="value" id="run-state">Idle</div><div class="hint" id="run-current"></div></div>
-    <div class="card"><div class="label">Gmail (creator)</div><div class="value" id="gmail-creator">–</div><div class="hint" id="gmail-creator-hint"></div></div>
+    <div class="card"><div class="label">OTP inbox</div><div class="value" id="gmail-otp">–</div><div class="hint" id="gmail-otp-hint">hazzimasood@gmail.com — the muse-mails forward here</div></div>
     <div class="card"><div class="label">Created</div><div class="value" id="created-count">–</div><div class="hint" id="working-loc"></div></div>
   </div>
 
@@ -81,10 +81,8 @@
 
       <div class="panel">
         <h2>New batch</h2>
-        <div class="row">
-          <div><label for="gmail">Creation Gmail (the ONE Gmail every account is made with)</label><input type="email" id="gmail" placeholder="your@gmail.com"></div>
-          <div style="flex:0 0 120px"><label for="count">How many</label><input type="number" id="count" min="1" max="100" value="10"></div>
-        </div>
+        <p class="sub" id="email-list-status">email.txt: loading…</p>
+        <p class="note">One mail per line in <code>email.txt</code> in this folder. The run goes through all of them, in order — mails already created (in <code>data/results.json</code>) are skipped on a re-run.</p>
         <label>VPN countries (tried in this order — US first)</label>
         <div id="countries" class="checkrow"></div>
         <p class="note">Only the countries where Muse is available. A country with no .ovpn files cannot be picked.</p>
@@ -105,10 +103,10 @@
       </div>
 
       <div class="panel">
-        <h2>Gmail connect (OTP auto-fetch)</h2>
-        <p class="sub">Connect once. The token stays in <code>config/</code> on this laptop only.</p>
+        <h2>OTP inbox connect (auto-fetch)</h2>
+        <p class="sub">Connect hazzimasood@gmail.com once — the muse-mails forward there, so their signup OTPs land in that inbox. The token stays in <code>config/</code> on this laptop only.</p>
         <div class="btnrow">
-          <button id="connect-creator">Connect creation Gmail</button>
+          <button id="connect-otp">Connect OTP inbox</button>
         </div>
         <p class="note">Without a connection, the page asks you to type each OTP by hand instead.</p>
       </div>
@@ -118,7 +116,7 @@
   <div class="panel">
     <h2>Results (<span id="results-count">0</span>)</h2>
     <table>
-      <thead><tr><th>Gmail</th><th>Status</th><th>Created at</th><th>VPN</th><th>Note</th></tr></thead>
+      <thead><tr><th>Mail</th><th>Status</th><th>Created at</th><th>VPN</th><th>Note</th></tr></thead>
       <tbody id="results-body"><tr><td colspan="5">No results yet.</td></tr></tbody>
     </table>
   </div>
@@ -139,13 +137,22 @@ async function fetchStatus() {
     const s = await r.json();
     $("run-state").textContent = s.running ? "Running" : "Idle";
     $("run-current").textContent = s.current ? ("Account " + s.current.index + "/" + s.current.total) : "";
-    $("gmail-creator").textContent = s.gmailConnected.creator ? "Connected" : "Not connected";
-    $("gmail-creator").className = "value " + (s.gmailConnected.creator ? "ok" : "bad");
-    $("gmail-creator-hint").textContent = s.creatorGmail || "set CREATOR_GMAIL in .env";
+    $("gmail-otp").textContent = s.gmailConnected.otp ? "Connected" : "Not connected";
+    $("gmail-otp").className = "value " + (s.gmailConnected.otp ? "ok" : "bad");
+    $("gmail-otp-hint").textContent = s.otpInbox
+      ? (s.otpInbox + " — the muse-mails forward here")
+      : "the OTP inbox — set FORWARD_GMAIL in .env";
     $("created-count").textContent = s.createdCount + " / " + s.resultsCount;
     $("working-loc").textContent = s.workingLocation ? ("VPN: " + s.workingLocation) : "";
     $("start").disabled = s.running;
     $("stop").disabled = !s.running;
+    if (s.emailList && s.emailList.available) {
+      $("email-list-status").textContent =
+        "email.txt: " + s.emailList.total + " mail(s)" +
+        (s.emailList.created ? (" — " + s.emailList.created + " already created, " + s.emailList.remaining + " to go") : " — none created yet");
+    } else if (s.emailList) {
+      $("email-list-status").textContent = "email.txt: " + s.emailList.error;
+    }
     if (s.pendingOtp) {
       $("otp-box").style.display = "block";
       $("otp-what").textContent = "Code for " + s.pendingOtp.address + " (" + s.pendingOtp.purpose + "). It expires in " + Math.max(0, Math.round((s.pendingOtp.deadlineMs - Date.now()) / 1000)) + "s.";
@@ -174,7 +181,6 @@ async function fetchStatus() {
     if (s.results.length) {
       body.innerHTML = s.results.slice(-50).reverse().map((r) => "<tr><td>" + escapeHtml(r.gmail) + "</td><td><span class='pill " + (r.status === "created" ? "created" : r.status === "failed" ? "failed" : "") + "'>" + escapeHtml(r.status) + "</span></td><td>" + (r.createdAt ? fmtTime(r.createdAt) : "—") + "</td><td>" + escapeHtml(r.vpnLocation || "—") + "</td><td>" + escapeHtml(r.error || "") + "</td></tr>").join("");
     }
-    if (!$("gmail").value && s.creatorGmail) $("gmail").value = s.creatorGmail;
   } catch (e) { /* server restarting — retry next poll */ }
 }
 
@@ -184,13 +190,12 @@ function escapeHtml(s) {
 
 $("start").addEventListener("click", async () => {
   formErr.textContent = "";
-  const count = Math.max(1, Math.min(100, parseInt($("count").value || "10", 10) || 10));
   const countries = [...document.querySelectorAll("#countries input[type=checkbox]:checked")].map((c) => c.value);
   const gapMinSec = Math.max(0, parseInt($("gap-min").value || "0", 10) || 0);
   const gapMaxSec = Math.max(0, parseInt($("gap-max").value || "0", 10) || 0);
   const r = await fetch("/api/start", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ gmail: $("gmail").value.trim(), count, countries, gapMinSec, gapMaxSec, headed: $("headed").checked }),
+    body: JSON.stringify({ countries, gapMinSec, gapMaxSec, headed: $("headed").checked }),
   });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) formErr.textContent = d.error || "Could not start.";
@@ -212,7 +217,7 @@ $("otp-send").addEventListener("click", async () => {
 });
 
 $("otp-code").addEventListener("keydown", (e) => { if (e.key === "Enter") $("otp-send").click(); });
-$("connect-creator").addEventListener("click", () => { location.href = "/api/auth/gmail?which=creator"; });
+$("connect-otp").addEventListener("click", () => { location.href = "/api/auth/gmail?which=otp"; });
 
 fetchStatus();
 setInterval(fetchStatus, 2000);
