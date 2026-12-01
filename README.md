@@ -91,9 +91,7 @@ npm start
   files shows disabled), and the domain mails (one per line). "Fill
   next unused" picks the next unused mails from `mails.txt` (the 100
   claimed muse mails) — mails already created are never offered again.
-- **Start / Stop** — Start runs the batch in the background (2–5 min
-  gap between accounts, automatic). Stop ends the run after the
-  current step: the browser closes and the VPN drops.
+- **Start / Stop** — Start runs the batch in the background. The "Gap after each account" field sets the wait between accounts in seconds (min–max, default 0 = no gap, so accounts run back to back). Stop ends the run after the current step: the browser closes and the VPN drops.
 - **Live log** — every step, with attempts + seconds left while
   waiting for an OTP. Nothing ever spins forever: OTP waits cap at
   120s, manual OTPs at 5 min.
@@ -144,9 +142,7 @@ file-level:
   tunnel goes down. OTPs and passwords are never logged or printed.
 - **One Gmail, reused** — the script creates with the same Gmail
   every time, exactly like Hanzla does by hand.
-- **Gaps between creations** — a random 2–5 min gap after each
-  account (configurable via `CREATE_GAP_MIN_MS` /
-  `CREATE_GAP_MAX_MS`). Creations never run back to back.
+- **Gaps between creations** — a random gap after each account, set on the webpage ("Gap after each account", seconds, 0 = no gap, the default). The .env values `CREATE_GAP_MIN_MS` / `CREATE_GAP_MAX_MS` (2–5 min) are only the fallback when the form sends no gap.
 - **Always the latest OTP** — Gmail fetches only accept codes newer
   than the moment the code was requested, so a stale code from an
   earlier attempt is never used.

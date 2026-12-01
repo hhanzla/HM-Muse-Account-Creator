@@ -10,7 +10,7 @@
  *   GET  /                        — the control page
  *   GET  /api/status              — run state + log + Gmail/VPN status
  *   GET  /api/mails/next?count=N  — the next unused muse mails
- *   POST /api/start { gmail, mails[] } — start a batch (202)
+ *   POST /api/start { gmail, mails[], countries[], gapMinSec, gapMaxSec } — start a batch (202)
  *   POST /api/stop                — stop the run
  *   POST /api/otp { code }        — type a code by hand (manual fallback)
  *   GET  /api/results             — data/results.json rows
@@ -28,7 +28,7 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 
-const { Runner } = require("./lib/runner");
+const { Runner, CREATE_GAP_MIN_MS, CREATE_GAP_MAX_MS } = require("./lib/runner");
 const gmailLib = require("./lib/gmail");
 const resultsLib = require("./lib/results");
 const { parseCountryList, readLocations } = require("./lib/vpn");
@@ -87,6 +87,22 @@ function readBody(req) {
 
 function isEmail(s) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(s || "").trim());
+}
+
+const MAX_GAP_SEC = 3600; // 1h — a longer gap is never useful
+
+/**
+ * Parse one gap field from the batch form (seconds). Returns null
+ * when the field was not sent (the caller wants the .env fallback),
+ * { seconds } when valid, or { error } when invalid.
+ */
+function parseGapSec(value) {
+  if (value === undefined || value === null || value === "") return null;
+  const n = typeof value === "number" ? value : Number(String(value).trim());
+  if (!Number.isInteger(n) || n < 0) {
+    return { error: "Gap must be a whole number of seconds, 0 or more." };
+  }
+  return { seconds: Math.min(n, MAX_GAP_SEC) };
 }
 
 const server = http.createServer(async (req, res) => {
@@ -174,7 +190,21 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 400, { error: "Already created — pick fresh mails: " + already.join(", ") });
         return;
       }
-      runner.start({ mails, gmail, countries });
+      // Gap after each account (seconds, from the form). 0/0 = no gap.
+      // A missing field falls back to the .env CREATE_GAP values.
+      const gapMin = parseGapSec(data && data.gapMinSec);
+      const gapMax = parseGapSec(data && data.gapMaxSec);
+      if ((gapMin && gapMin.error) || (gapMax && gapMax.error)) {
+        sendJson(res, 400, { error: (gapMin && gapMin.error) || (gapMax && gapMax.error) });
+        return;
+      }
+      const gapMinMs = gapMin ? gapMin.seconds * 1000 : CREATE_GAP_MIN_MS;
+      const gapMaxMs = gapMax ? gapMax.seconds * 1000 : CREATE_GAP_MAX_MS;
+      if (gapMaxMs < gapMinMs) {
+        sendJson(res, 400, { error: "The max gap must be at least the min gap." });
+        return;
+      }
+      runner.start({ mails, gmail, countries, gapMinMs, gapMaxMs });
       sendJson(res, 202, { ok: true, started: true, total: mails.length, gmail, countries });
       return;
     }
