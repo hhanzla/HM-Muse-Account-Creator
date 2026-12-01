@@ -19,6 +19,8 @@ test("appendResult/loadResults: round-trip keeps the full row shape", () => {
   const row = appendResult(
     {
       gmail: "muse9xxxx@devlink.bond",
+      domainMail: "muse9xxxx@devlink.bond",
+      signupGmail: "hanzlahorror+creator1@gmail.com",
       createdAt: "2026-12-01T06:00:00.000Z",
       accessedAt: "2026-12-01T06:02:00.000Z",
       status: "created",
@@ -28,7 +30,8 @@ test("appendResult/loadResults: round-trip keeps the full row shape", () => {
     file
   );
   assert.equal(row.gmail, "muse9xxxx@devlink.bond");
-  assert.ok(!("domainMail" in row), "no domainMail field — the flow has no domain mail");
+  assert.equal(row.domainMail, "muse9xxxx@devlink.bond", "the target mail is recorded on the row");
+  assert.equal(row.signupGmail, "hanzlahorror+creator1@gmail.com", "the signup variant is recorded on the row");
   assert.equal(row.createdAt, "2026-12-01T06:00:00.000Z");
   assert.equal(row.accessedAt, "2026-12-01T06:02:00.000Z");
   assert.equal(row.status, "created");
@@ -41,8 +44,8 @@ test("appendResult/loadResults: round-trip keeps the full row shape", () => {
 
 test("appendResult: missing fields default safely (failed row, no createdAt)", () => {
   const file = tmpFile();
-  const row = appendResult({ gmail: "g@gmail.com", status: "failed", error: "No OTP arrived." }, file);
-  assert.ok(!("domainMail" in row), "no domainMail field");
+  const row = appendResult({ gmail: "g@gmail.com", domainMail: "muse9xxxx@devlink.bond", status: "failed", error: "No OTP arrived." }, file);
+  assert.equal(row.domainMail, "muse9xxxx@devlink.bond", "the target mail survives on a failed row");
   assert.equal(row.createdAt, null);
   assert.equal(row.accessedAt, null);
   assert.equal(row.vpnLocation, "");

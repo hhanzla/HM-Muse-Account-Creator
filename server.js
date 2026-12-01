@@ -7,18 +7,24 @@
  * log. Stop ends the run.
  *
  * The batch reads its mails from email.txt in this folder (one mail
- * per line — the remaining muse-mails). No creation Gmail anywhere:
- * signup is on the muse-mail itself, and the OTP comes from the OTP
- * inbox (hazzimasood@gmail.com, connected on the webpage once).
+ * per line — the TARGET muse-mails). Every account is created with
+ * a DIFFERENT variant of the creation Gmail (one per account, in
+ * order, from gmail-variants.txt — dot- and plus-trick spellings of
+ * hanzlahorror@gmail.com; all mail lands in the one inbox, and its
+ * signup OTPs are read through the creator Gmail connect on the
+ * webpage), then its email is changed to the next muse-mail from
+ * email.txt (the confirmation OTP comes from the OTP inbox —
+ * hazzimasood@gmail.com, connected on the webpage once, where the
+ * muse-mails forward).
  *
  * API:
  *   GET  /                        — the control page
- *   GET  /api/status              — run state + log + OTP-inbox/VPN/email.txt status
+ *   GET  /api/status              — run state + log + Gmail/VPN/email.txt status
  *   POST /api/start { countries[], gapMinSec, gapMaxSec, headed } — start a batch (202)
  *   POST /api/stop                — stop the run
  *   POST /api/otp { code }        — type a code by hand (manual fallback)
  *   GET  /api/results             — data/results.json rows
- *   GET  /api/auth/gmail?which=otp — start Gmail OAuth (OTP inbox)
+ *   GET  /api/auth/gmail?which=creator|otp — start Gmail OAuth (creation Gmail / OTP inbox)
  *   GET  /api/auth/gmail/callback — Google redirects back here
  *
  * Nothing here talks to the panel or Firestore — the creator writes
@@ -36,6 +42,7 @@ const { Runner, CREATE_GAP_MIN_MS, CREATE_GAP_MAX_MS } = require("./lib/runner")
 const gmailLib = require("./lib/gmail");
 const resultsLib = require("./lib/results");
 const emailListLib = require("./lib/emaillist");
+const gmailVariantsLib = require("./lib/gmailvariants");
 const { parseCountryList, readLocations } = require("./lib/vpn");
 
 const PORT = parseInt(process.env.CREATOR_PORT || "8787", 10);
@@ -152,6 +159,15 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 400, { error: err.message });
         return;
       }
+      // One Gmail variant per account, from gmail-variants.txt.
+      // Missing/empty/invalid file = 400 as well — a run without
+      // variants cannot create anything.
+      try {
+        gmailVariantsLib.readGmailVariants();
+      } catch (err) {
+        sendJson(res, 400, { error: err.message });
+        return;
+      }
       // VPN countries for this run (US first by default). The list is
       // the countries where Muse is available — see VPN_COUNTRIES.
       const countries = parseCountryList(data && data.countries);
@@ -178,8 +194,8 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 400, { error: "The max gap must be at least the min gap." });
         return;
       }
-      runner.start({ emails, countries, gapMinMs, gapMaxMs, headed: data && data.headed === true, vpnFromStart: data && data.vpnFromStart === true });
-      sendJson(res, 202, { ok: true, started: true, total: emails.length, countries, headed: runner.headed, vpnFromStart: runner.vpnFromStart });
+      runner.start({ emails, countries, gapMinMs, gapMaxMs, headed: data && data.headed === true });
+      sendJson(res, 202, { ok: true, started: true, total: emails.length, countries, headed: runner.headed });
       return;
     }
 
@@ -212,11 +228,14 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // Start Gmail OAuth for the OTP inbox (hazzimasood@gmail.com).
+    // Start Gmail OAuth — the creation Gmail (which=creator:
+    // hanzlahorror@gmail.com, signup OTPs arrive in its own inbox)
+    // or the OTP inbox (which=otp: hazzimasood@gmail.com, where the
+    // muse-mails forward, so email-change OTPs land there).
     if (req.method === "GET" && pathname === "/api/auth/gmail") {
       const which = url.searchParams.get("which") || "otp";
-      if (which !== "otp") {
-        sendJson(res, 400, { error: "which must be otp." });
+      if (which !== "creator" && which !== "otp") {
+        sendJson(res, 400, { error: "which must be creator or otp." });
         return;
       }
       try {
@@ -245,7 +264,7 @@ const server = http.createServer(async (req, res) => {
       const sep = state.indexOf(":");
       const which = sep > 0 ? state.slice(0, sep) : "";
       const token = sep > 0 ? state.slice(sep + 1) : "";
-      if (!code || which !== "otp" || !consumeGmailState(token)) {
+      if (!code || (which !== "creator" && which !== "otp") || !consumeGmailState(token)) {
         redirectBack("bad_state");
         return;
       }
@@ -284,6 +303,14 @@ if (require.main === module) {
       console.log(`📧 Mails: ${err.message}`);
     }
     console.log(`📁 Results: data/results.json (import into the panel later)`);
+    console.log(`👤 Creation Gmail: ${process.env.CREATOR_GMAIL || "hanzlahorror@gmail.com"} (every account is created with a different variant of this Gmail, then switched to the next muse-mail)`);
+    try {
+      const variants = gmailVariantsLib.readGmailVariants();
+      const status = runner.variantListStatus();
+      console.log(`📧 Gmail variants: gmail-variants.txt (${variants.length} variant(s) — ${status.remaining} unused)`);
+    } catch (err) {
+      console.log(`📧 Gmail variants: ${err.message}`);
+    }
     console.log(`📬 OTP inbox: ${process.env.FORWARD_GMAIL || "(FORWARD_GMAIL not set in .env — connect the inbox on the page)"}`);
     if (!process.env.SURFSHARK_USER || !process.env.SURFSHARK_PASS) {
       console.warn("⚠️  SURFSHARK_USER / SURFSHARK_PASS are not set — add them to .env before creating.");
