@@ -18,7 +18,7 @@ test("appendResult/loadResults: round-trip keeps the full row shape", () => {
   const file = tmpFile();
   const row = appendResult(
     {
-      gmail: "creator@gmail.com",
+      gmail: "muse9xxxx@devlink.bond",
       createdAt: "2026-12-01T06:00:00.000Z",
       accessedAt: "2026-12-01T06:02:00.000Z",
       status: "created",
@@ -27,7 +27,7 @@ test("appendResult/loadResults: round-trip keeps the full row shape", () => {
     },
     file
   );
-  assert.equal(row.gmail, "creator@gmail.com");
+  assert.equal(row.gmail, "muse9xxxx@devlink.bond");
   assert.ok(!("domainMail" in row), "no domainMail field — the flow has no domain mail");
   assert.equal(row.createdAt, "2026-12-01T06:00:00.000Z");
   assert.equal(row.accessedAt, "2026-12-01T06:02:00.000Z");

@@ -47,6 +47,10 @@ const {
   launchOptions,
   isHeadedEnv,
   waitForBrowserClosed,
+  checkCantCreatePopup,
+  cantCreateError,
+  isCantCreateError,
+  RE_CANT_CREATE,
   HEADED_SLOW_MO_MS,
   HEADED_LEAVE_OPEN_TIMEOUT_MS,
 } = require("../lib/creator");
@@ -461,7 +465,7 @@ test("waitForCodeInput: throws naming the clicked button when the form never adv
 test("waitForCodeInput: the timeout error reports the email value as present when the fill stuck", async () => {
   const { page } = loginPage();
   const emailInput = await findEmailInput(page);
-  await emailInput.fill("creator@example.com");
+  await emailInput.fill("muse9xxxx@devlink.bond");
   const clicked = await submitFormForInput(page, emailInput, SUBMIT_RE);
   assert.equal(clicked, "Continue");
   await assert.rejects(
@@ -573,6 +577,85 @@ test("waitForCodeInput: a genuinely closed page fails with a clear message, not 
   );
 });
 
+// ---------- the "can't create right now" popup ----------
+
+// A page showing Muse's refusal popup: the popup text in the body
+// plus its OK button in the DOM.
+function cantCreatePage() {
+  const root = new FakeEl({ tag: "div" });
+  const ok = root.append(new FakeEl({ tag: "button", text: "OK" }));
+  const page = new FakePage(root, {
+    url: "https://muse.ai/",
+    bodyText: "You can't create an account right now\nPlease try again later.",
+  });
+  return { page, root, ok };
+}
+
+test("checkCantCreatePopup: no popup on the page returns false and clicks nothing", async () => {
+  const { page } = loginPage();
+  const logs = [];
+  assert.equal(await checkCantCreatePopup(page, (m) => logs.push(m)), false);
+  assert.deepEqual(logs, []);
+});
+
+test("checkCantCreatePopup: the refusal popup clicks OK and throws CANT_CREATE", async () => {
+  const { page, ok } = cantCreatePage();
+  const logs = [];
+  await assert.rejects(
+    () => checkCantCreatePopup(page, (m) => logs.push(m)),
+    (err) => {
+      assert.equal(err.code, "CANT_CREATE");
+      assert.match(err.message, /can't be created right now/);
+      assert.ok(isCantCreateError(err), "isCantCreateError recognises the code");
+      return true;
+    }
+  );
+  assert.equal(ok.clicked, 1, "OK was clicked once");
+  assert.ok(
+    logs.some((m) => /can't be created right now — OK clicked/.test(m)),
+    "the dismissal was logged"
+  );
+});
+
+test("cantCreateError: the refusal message matches the popup text", () => {
+  assert.ok(RE_CANT_CREATE.test("You can't create an account right now"));
+  assert.ok(RE_CANT_CREATE.test("You can’t create an account right now")); // curly apostrophe
+  assert.ok(!RE_CANT_CREATE.test("Create your account"));
+});
+
+test("createAccount: a 'can't create' popup after the submit fails the mail with CANT_CREATE", async () => {
+  // Muse refuses this mail: the popup appears instead of the code
+  // entry. The mail must fail with CANT_CREATE (the runner records
+  // it failed and moves to the next mail) — never a 20s code-input
+  // timeout, and the OTP provider must never be called.
+  const { page, root, cont } = loginPage();
+  const ok = root.append(new FakeEl({ tag: "button", text: "OK" }));
+  cont.onClick = () => {
+    page.setState("https://muse.ai/", "You can't create an account right now\nPlease try again later.");
+  };
+  const provider = async () => {
+    throw new Error("OTP provider must not be called — the popup fails the mail first");
+  };
+  const restore = stubPlaywright(page);
+  try {
+    const logs = [];
+    const started = Date.now();
+    await assert.rejects(
+      () => createAccount({ ...SIGNUP_OPTS, onLog: (m) => logs.push(m), otpProvider: provider }),
+      (err) => {
+        assert.equal(err.code, "CANT_CREATE");
+        assert.match(err.message, /can't be created right now/);
+        return true;
+      }
+    );
+    assert.ok(Date.now() - started < 10000, "the popup fails fast, no 20s code-input wait");
+    assert.equal(ok.clicked, 1, "OK was clicked once");
+    assert.ok(logs.some((m) => /can't be created right now — OK clicked/.test(m)), "the dismissal was logged");
+  } finally {
+    restore();
+  }
+});
+
 // ---------- load wait + stable email input ----------
 
 test("waitForPageLoaded: a loaded page returns at once after the load + settle states", async () => {
@@ -652,7 +735,7 @@ class FakeBrowser extends EventEmitter {
 // A login page whose Continue click "sends" the OTP mail at click time
 // and swaps the form to the code entry a moment later; Verify swaps
 // the page to the chat. (The live shape: muse9's code arrived in the
-// creator inbox seconds after Continue, while the code input was
+// OTP inbox seconds after Continue, while the code input was
 // still appearing.)
 function signupFlow() {
   const { page, root, form, cont } = loginPage();
@@ -683,7 +766,7 @@ function recordingProvider(seen, makeMail) {
 }
 
 const SIGNUP_OPTS = {
-  gmail: "creator@example.com",
+  gmail: "muse9xxxx@devlink.bond",
   vpn: null,
   vpnLocations: [],
   onLog: () => {},
@@ -707,7 +790,7 @@ test("createAccount: a code sent at submit time is picked (cutoff is before the 
   try {
     const row = await createAccount({ ...SIGNUP_OPTS, otpProvider: provider });
     // Signup completed (the code was accepted); the run ends here —
-    // the account is created on the Gmail, no email-change step.
+    // the account is created on the muse-mail, no email-change step.
     assert.equal(row.status, "created");
     assert.ok(row.createdAt, "createdAt recorded — the code was accepted");
     assert.equal(seen.length, 1, "OTP fetched once");
@@ -721,9 +804,9 @@ test("createAccount: a code sent at submit time is picked (cutoff is before the 
   }
 });
 
-test("createAccount: a full run ends at created on the Gmail", async () => {
+test("createAccount: a full run ends at created on the muse-mail", async () => {
   // A full run must end the moment the chat loads, with the account
-  // on the Gmail — and Settings NEVER opened (the step was cut
+  // on the muse-mail — and Settings NEVER opened (the step was cut
   // 1 Dec 2026: no Settings anywhere in the flow). The provider
   // records every call, so any second-inbox fetch would show up too.
   const { page, root, form, cont } = loginPage();
@@ -755,11 +838,12 @@ test("createAccount: a full run ends at created on the Gmail", async () => {
     const row = await createAccount({ ...SIGNUP_OPTS, onLog: (m) => logs.push(m), otpProvider: provider });
     assert.equal(row.status, "created");
     assert.ok(!("domainMail" in row), "no domainMail field — the flow has no domain mail");
-    assert.equal(row.gmail, "creator@example.com");
+    assert.equal(row.gmail, "muse9xxxx@devlink.bond");
     assert.ok(row.createdAt, "createdAt recorded — the code was accepted");
     assert.equal(settings.clicked, 0, "Settings was never clicked — the step was cut, reaching the chat marks the account done");
     assert.ok(calls.length >= 1, "the signup OTP was fetched");
-    assert.ok(calls.every((c) => c.inbox === "creator"), "OTP fetched only from the creator inbox");
+    assert.ok(calls.every((c) => c.inbox === "otp"), "OTP fetched only from the OTP inbox");
+    assert.ok(calls.every((c) => c.address === "muse9xxxx@devlink.bond"), "the OTP search is to:<the muse-mail>");
     assert.ok(
       logs.every((m) => !m.includes("399912")),
       "the OTP code value (399912) never appears in any log line — only 'OTP found' style lines"
@@ -1134,7 +1218,7 @@ const SETTINGS_TEXT = "Settings\nGeneral\nUsage\nRedeem invite code";
 const EXISTING_ACCOUNT_TEXT = [
   "Continue with your Meta Account",
   "We found a Meta Account associated with your info. You can use Muse with your existing account, or create a new one instead.",
-  "hanzlahorror@gmail.com",
+  "muse9xxxx@devlink.bond",
   "1 profile will have access to Muse",
   "Continue",
   "Create new account",
@@ -1850,7 +1934,7 @@ test("createAccount: a disclosure that does not advance after Continue fails wit
 });
 
 test("createAccount: an existing-account screen after the code clicks Continue, never Create new account", async () => {
-  // The live retry case (Hanzla, 1 Dec 2026): hanzlahorror already
+  // The live retry case (Hanzla, 1 Dec 2026): the mail already
   // has an account, so after the OTP no profile form appears — the
   // page offers Continue (use the existing account) vs Create new
   // account. The script must click Continue and carry on to the
@@ -2228,7 +2312,7 @@ test("waitForKnownState: the post-code poll recognises the real existing-account
     [
       "Continue with your Meta Account",
       "We found a Meta Account associated with your info. You can use Muse with your existing account, or create a new one instead.",
-      "hanzlahorror@gmail.com",
+      "muse9xxxx@devlink.bond",
       "1 profile will have access to Muse",
       "Continue",
       "Create new account",
