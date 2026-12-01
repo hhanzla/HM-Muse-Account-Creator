@@ -1,0 +1,237 @@
+/**
+ * vpn.test.js — country list, filename parsing, city-level rotation,
+ * multi-file connect fallback.
+ */
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { EventEmitter } = require("node:events");
+const {
+  COUNTRY_NAMES,
+  DEFAULT_COUNTRIES,
+  MAX_FILES_PER_CITY,
+  normalizeCountry,
+  parseCountryList,
+  parseOvpnFilename,
+  countryOf,
+  listLocations,
+  readLocations,
+  groupByCountry,
+  nextLocation,
+  buildOpenVpnCommand,
+  VpnController,
+} = require("../lib/vpn");
+
+test("DEFAULT_COUNTRIES: US first, then Canada, Japan, Singapore, Mexico, Australia, UK", () => {
+  assert.deepEqual(DEFAULT_COUNTRIES, ["us", "ca", "jp", "sg", "mx", "au", "gb"]);
+  assert.equal(COUNTRY_NAMES.gb, "United Kingdom");
+  assert.equal(COUNTRY_NAMES.us, "United States");
+});
+
+test("normalizeCountry: uk is an alias for gb", () => {
+  assert.equal(normalizeCountry("uk"), "gb");
+  assert.equal(normalizeCountry("UK"), "gb");
+  assert.equal(normalizeCountry(" us "), "us");
+  assert.equal(normalizeCountry(""), "");
+});
+
+test("parseCountryList: order kept, deduped, invalid dropped, empty = default", () => {
+  assert.deepEqual(parseCountryList("jp,us,jp"), ["jp", "us"]);
+  assert.deepEqual(parseCountryList(["uk", "ca"]), ["gb", "ca"]);
+  assert.deepEqual(parseCountryList("us,xx,ca,12"), ["us", "ca"]);
+  assert.deepEqual(parseCountryList(""), DEFAULT_COUNTRIES);
+  assert.deepEqual(parseCountryList(null), DEFAULT_COUNTRIES);
+  assert.deepEqual(parseCountryList(undefined), DEFAULT_COUNTRIES);
+  assert.deepEqual(parseCountryList([]), []); // explicitly empty stays empty
+});
+
+test("parseOvpnFilename: all seven countries + versioned names", () => {
+  assert.deepEqual(parseOvpnFilename("us-nyc.prod.surfshark.com.udp.ovpn"), { id: "us-nyc", label: "US NYC" });
+  assert.deepEqual(parseOvpnFilename("us-lax-v123.prod.surfshark.com.tcp.ovpn"), { id: "us-lax", label: "US LAX" });
+  assert.deepEqual(parseOvpnFilename("ca-tor.prod.surfshark.com.udp.ovpn"), { id: "ca-tor", label: "CA TOR" });
+  assert.deepEqual(parseOvpnFilename("jp-tok.prod.surfshark.com.udp.ovpn"), { id: "jp-tok", label: "JP TOK" });
+  assert.deepEqual(parseOvpnFilename("sg-sin.prod.surfshark.com.udp.ovpn"), { id: "sg-sin", label: "SG SIN" });
+  assert.deepEqual(parseOvpnFilename("mx-mex.prod.surfshark.com.udp.ovpn"), { id: "mx-mex", label: "MX MEX" });
+  assert.deepEqual(parseOvpnFilename("au-syd.prod.surfshark.com.udp.ovpn"), { id: "au-syd", label: "AU SYD" });
+  assert.deepEqual(parseOvpnFilename("uk-lon.prod.surfshark.com.udp.ovpn"), { id: "uk-lon", label: "UK LON" });
+  assert.equal(parseOvpnFilename("random-file.ovpn"), null);
+  assert.equal(parseOvpnFilename("us-nyc.prod.surfshark.com.ovpn"), null);
+  assert.equal(parseOvpnFilename(""), null);
+});
+
+test("countryOf: two-letter prefix, uk counts as gb", () => {
+  assert.equal(countryOf({ id: "us-nyc" }), "us");
+  assert.equal(countryOf({ id: "uk-lon" }), "gb");
+  assert.equal(countryOf({ id: "jp-tok" }), "jp");
+  assert.equal(countryOf({ id: "nope" }), "");
+  assert.equal(countryOf(null), "");
+});
+
+test("listLocations: country priority order, one entry per city, all files kept (udp first)", () => {
+  const files = [
+    "ca-tor.prod.surfshark.com.udp.ovpn",
+    "us-nyc.prod.surfshark.com.tcp.ovpn",
+    "us-nyc-v2.prod.surfshark.com.udp.ovpn",
+    "us-nyc-v1.prod.surfshark.com.udp.ovpn",
+    "jp-tok.prod.surfshark.com.udp.ovpn",
+    "uk-lon.prod.surfshark.com.udp.ovpn",
+    "de-ber.prod.surfshark.com.udp.ovpn",
+    "not-a-config.txt",
+  ];
+  const list = listLocations(files);
+  // US first, then Canada, Japan, UK (gb); Germany is not in the list.
+  assert.deepEqual(list.map((l) => l.id), ["us-nyc", "ca-tor", "jp-tok", "uk-lon"]);
+  const nyc = list[0];
+  assert.equal(nyc.country, "us");
+  assert.deepEqual(nyc.files, [
+    "us-nyc-v1.prod.surfshark.com.udp.ovpn",
+    "us-nyc-v2.prod.surfshark.com.udp.ovpn",
+    "us-nyc.prod.surfshark.com.tcp.ovpn",
+  ]);
+  assert.equal(nyc.file, "us-nyc-v1.prod.surfshark.com.udp.ovpn");
+});
+
+test("listLocations: a custom country list reorders + filters", () => {
+  const files = [
+    "us-nyc.prod.surfshark.com.udp.ovpn",
+    "ca-tor.prod.surfshark.com.udp.ovpn",
+    "jp-tok.prod.surfshark.com.udp.ovpn",
+  ];
+  assert.deepEqual(listLocations(files, ["jp", "us"]).map((l) => l.id), ["jp-tok", "us-nyc"]);
+  assert.deepEqual(listLocations(files, ["ca"]).map((l) => l.id), ["ca-tor"]);
+  assert.deepEqual(listLocations(files, []), []);
+  assert.deepEqual(listLocations(null), []);
+});
+
+test("readLocations: reads a real directory, [] when missing", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "creator-ovpn-"));
+  for (const name of [
+    "us-atl.prod.surfshark.com.udp.ovpn",
+    "us-bos.prod.surfshark.com.udp.ovpn",
+    "ca-van.prod.surfshark.com.udp.ovpn",
+  ]) {
+    fs.writeFileSync(path.join(dir, name), "# fake ovpn\n");
+  }
+  const list = readLocations(dir);
+  assert.deepEqual(list.map((l) => l.id), ["us-atl", "us-bos", "ca-van"]);
+  assert.deepEqual(readLocations(path.join(os.tmpdir(), "no-such-dir-" + Date.now())), []);
+});
+
+test("groupByCountry: counts per country, in first-appearance order", () => {
+  const groups = groupByCountry([
+    { id: "us-nyc", country: "us" },
+    { id: "us-lax", country: "us" },
+    { id: "ca-tor", country: "ca" },
+  ]);
+  assert.deepEqual(groups.map((g) => [g.code, g.count]), [["us", 2], ["ca", 1]]);
+  assert.equal(groups[0].name, "United States");
+});
+
+test("nextLocation: walks in order, skips failed, wraps once, null when all failed", () => {
+  const locs = [{ id: "us-nyc" }, { id: "us-lax" }, { id: "us-mia" }];
+  assert.deepEqual(nextLocation(locs, 0, []).location.id, "us-nyc");
+  assert.deepEqual(nextLocation(locs, 0, ["us-nyc"]).location.id, "us-lax");
+  assert.deepEqual(nextLocation(locs, 2, ["us-mia"]).location.id, "us-nyc"); // wraps
+  assert.equal(nextLocation(locs, 0, ["us-nyc", "us-lax", "us-mia"]), null);
+  assert.equal(nextLocation([], 0, []), null);
+});
+
+test("buildOpenVpnCommand: args shape, credentials never in the output", () => {
+  const cmd = buildOpenVpnCommand({ bin: "openvpn", ovpnFile: "C:\\vpn\\us-nyc.ovpn", credsFile: "C:\\Temp\\creds.txt" });
+  assert.equal(cmd.bin, "openvpn");
+  assert.deepEqual(cmd.args, ["--config", "C:\\vpn\\us-nyc.ovpn", "--auth-user-pass", "C:\\Temp\\creds.txt", "--auth-nocache"]);
+  assert.equal(buildOpenVpnCommand({ ovpnFile: "x.ovpn", credsFile: "c.txt" }).bin, "openvpn");
+});
+
+// --- VpnController.connect with a fake openvpn process ---
+
+class FakeProc extends EventEmitter {
+  constructor() {
+    super();
+    this.stdout = new EventEmitter();
+    this.stderr = new EventEmitter();
+    this.killed = false;
+  }
+  kill() {
+    this.killed = true;
+    // Async, like a real process: the exit listener is attached
+    // after kill() returns, so a sync emit would be missed.
+    setImmediate(() => this.emit("exit", null));
+  }
+}
+
+// outcomes: config file path -> "ok" | "fail". Counts spawns.
+function fakeSpawnFactory(outcomes) {
+  const calls = [];
+  const spawnFn = (bin, args) => {
+    const file = args[args.indexOf("--config") + 1];
+    calls.push(file);
+    const proc = new FakeProc();
+    setImmediate(() => {
+      if (outcomes[file] === "ok") {
+        proc.stdout.emit("data", Buffer.from("Initialization Sequence Completed\n"));
+      } else {
+        proc.stderr.emit("data", Buffer.from("AUTH_FAILED\n"));
+        proc.emit("exit", 1);
+      }
+    });
+    return proc;
+  };
+  spawnFn.calls = calls;
+  return spawnFn;
+}
+
+function makeController(spawnFn) {
+  return new VpnController({
+    ovpnDir: "",
+    user: "surf-user",
+    pass: "surf-pass",
+    connectTimeoutMs: 5000,
+    deps: { spawnFn },
+  });
+}
+
+test("VpnController.connect: tries the next server file in the same city when the first fails", async () => {
+  const spawnFn = fakeSpawnFactory({ "bad.ovpn": "fail", "good.ovpn": "ok" });
+  const vpn = makeController(spawnFn);
+  const loc = { id: "us-nyc", label: "US NYC", country: "us", file: "bad.ovpn", files: ["bad.ovpn", "good.ovpn"] };
+  const got = await vpn.connect(loc);
+  assert.equal(got, loc);
+  assert.equal(vpn.isConnected(), true);
+  assert.equal(vpn.currentLocation(), loc);
+  assert.deepEqual(spawnFn.calls, ["bad.ovpn", "good.ovpn"]);
+  assert.ok(vpn._credsFile && fs.existsSync(vpn._credsFile), "creds file exists while connected");
+  await vpn.disconnect();
+  assert.equal(vpn.isConnected(), false);
+  assert.equal(vpn._credsFile, null);
+});
+
+test("VpnController.connect: throws after every server file in a city fails", async () => {
+  const spawnFn = fakeSpawnFactory({ "a.ovpn": "fail", "b.ovpn": "fail" });
+  const vpn = makeController(spawnFn);
+  const loc = { id: "us-lax", label: "US LAX", country: "us", file: "a.ovpn", files: ["a.ovpn", "b.ovpn"] };
+  await assert.rejects(vpn.connect(loc), /Could not connect to us-lax \(tried 2 server file/);
+  assert.equal(vpn.isConnected(), false);
+  assert.deepEqual(spawnFn.calls, ["a.ovpn", "b.ovpn"]);
+});
+
+test("VpnController.connect: tries at most MAX_FILES_PER_CITY files per city", async () => {
+  assert.ok(MAX_FILES_PER_CITY >= 1);
+  const outcomes = {};
+  const files = ["f1.ovpn", "f2.ovpn", "f3.ovpn", "f4.ovpn", "f5.ovpn"];
+  for (const f of files) outcomes[f] = "fail";
+  const spawnFn = fakeSpawnFactory(outcomes);
+  const vpn = makeController(spawnFn);
+  const loc = { id: "us-mia", label: "US MIA", country: "us", file: files[0], files };
+  await assert.rejects(vpn.connect(loc), new RegExp("tried " + MAX_FILES_PER_CITY + " server file"));
+  assert.equal(spawnFn.calls.length, MAX_FILES_PER_CITY);
+});
+
+test("VpnController.connect: missing Surfshark login fails fast", async () => {
+  const vpn = new VpnController({ ovpnDir: "", user: "", pass: "", deps: { spawnFn: () => { throw new Error("must not spawn"); } } });
+  await assert.rejects(vpn.connect({ id: "us-nyc", file: "x.ovpn", files: ["x.ovpn"] }), /Surfshark login is missing/);
+});

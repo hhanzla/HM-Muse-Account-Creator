@@ -1,0 +1,121 @@
+/**
+ * runner.test.js — a run shares one failed-locations set across accounts.
+ *
+ * Env is set BEFORE requiring the runner (it reads gaps + the results
+ * path at require time). The browser work is stubbed: createFn records
+ * what it was given, and the VPN is a stub with two locations.
+ * The results file is a temp file — the real data/results.json is
+ * never touched.
+ */
+"use strict";
+
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "creator-runner-"));
+process.env.CREATE_GAP_MIN_MS = "5";
+process.env.CREATE_GAP_MAX_MS = "10";
+process.env.CREATOR_RESULTS_FILE = path.join(tmpDir, "results.json");
+process.env.OVPN_DIR = path.join(tmpDir, "ovpn"); // empty — no real VPN
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { Runner } = require("../lib/runner");
+const { loadResults } = require("../lib/results");
+
+test("a run shares one failed-locations set across accounts", async () => {
+  const calls = [];
+  const locations = [
+    { id: "us-nyc", label: "US NYC", country: "us", file: "nyc.ovpn", files: ["nyc.ovpn"] },
+    { id: "us-lax", label: "US LAX", country: "us", file: "lax.ovpn", files: ["lax.ovpn"] },
+  ];
+  const createFn = async (opts) => {
+    calls.push(opts);
+    if (calls.length === 1) {
+      // First account: us-nyc failed during its bypass.
+      opts.failedLocations.add("us-nyc");
+      return {
+        gmail: opts.gmail,
+        domainMail: opts.domainMail,
+        createdAt: "2026-12-01T06:00:00.000Z",
+        accessedAt: "2026-12-01T06:02:00.000Z",
+        status: "created",
+        error: "",
+        vpnLocation: "us-lax",
+      };
+    }
+    return {
+      gmail: opts.gmail,
+      domainMail: opts.domainMail,
+      createdAt: "2026-12-01T06:05:00.000Z",
+      accessedAt: "2026-12-01T06:06:00.000Z",
+      status: "created",
+      error: "",
+      vpnLocation: "us-lax",
+    };
+  };
+  const vpnFactory = () => ({
+    locations: () => locations,
+    disconnect: async () => {},
+  });
+  const runner = new Runner({ createFn, vpnFactory });
+
+  assert.equal(runner.start({ mails: ["a@x.com", "b@x.com"], gmail: "g@gmail.com", countries: ["us"] }), true);
+  await runner._runPromise;
+
+  assert.equal(calls.length, 2);
+  // The SAME Set object is passed to both accounts…
+  assert.equal(calls[0].failedLocations, calls[1].failedLocations);
+  // …and the second account sees the first account's failure.
+  assert.ok(calls[1].failedLocations.has("us-nyc"));
+  // The working location (us-lax) is tried first for the second account.
+  assert.equal(calls[1].preferredLocation && calls[1].preferredLocation.id, "us-lax");
+  assert.equal(runner.workingLocation && runner.workingLocation.id, "us-lax");
+
+  const rows = loadResults();
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows.map((r) => r.domainMail), ["a@x.com", "b@x.com"]);
+  assert.ok(rows.every((r) => r.status === "created"));
+});
+
+test("a working location that fails later in the run is dropped", async () => {
+  const locations = [
+    { id: "us-nyc", label: "US NYC", country: "us", file: "nyc.ovpn", files: ["nyc.ovpn"] },
+    { id: "us-lax", label: "US LAX", country: "us", file: "lax.ovpn", files: ["lax.ovpn"] },
+  ];
+  let n = 0;
+  const createFn = async (opts) => {
+    n++;
+    if (n === 1) {
+      return {
+        gmail: opts.gmail, domainMail: opts.domainMail,
+        createdAt: "2026-12-01T06:00:00.000Z", accessedAt: "2026-12-01T06:01:00.000Z",
+        status: "created", error: "", vpnLocation: "us-nyc",
+      };
+    }
+    // Second account: us-nyc (the working one) failed during its bypass.
+    opts.failedLocations.add("us-nyc");
+    return {
+      gmail: opts.gmail, domainMail: opts.domainMail,
+      createdAt: "2026-12-01T06:05:00.000Z", accessedAt: "2026-12-01T06:06:00.000Z",
+      status: "created", error: "", vpnLocation: "us-lax",
+    };
+  };
+  const vpnFactory = () => ({
+    locations: () => locations,
+    disconnect: async () => {},
+  });
+  // Fresh results file for this test (same tmp dir, new name).
+  process.env.CREATOR_RESULTS_FILE = path.join(tmpDir, "results2.json");
+  delete require.cache[require.resolve("../lib/results")];
+  delete require.cache[require.resolve("../lib/runner")];
+  const { Runner: Runner2 } = require("../lib/runner");
+  const runner = new Runner2({ createFn, vpnFactory });
+  assert.equal(runner.start({ mails: ["c@x.com", "d@x.com"], gmail: "g@gmail.com" }), true);
+  await runner._runPromise;
+  assert.equal(n, 2);
+  // us-nyc failed in account 2, so it is no longer the working location.
+  assert.equal(runner.workingLocation && runner.workingLocation.id, "us-lax");
+  assert.ok(runner.failedLocations.has("us-nyc"));
+});
