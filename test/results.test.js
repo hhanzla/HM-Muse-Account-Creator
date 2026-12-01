@@ -8,7 +8,7 @@ const assert = require("node:assert/strict");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { loadResults, appendResult, loadMailList, nextUnusedMails } = require("../lib/results");
+const { loadResults, appendResult, loadMailList, nextUnusedMails, SALE_ACCOUNT_MAILS, isSaleAccount } = require("../lib/results");
 
 function tmpFile() {
   return path.join(fs.mkdtempSync(path.join(os.tmpdir(), "creator-results-")), "results.json");
@@ -67,6 +67,31 @@ test("nextUnusedMails: skips created + needs-email-change, keeps failed/stopped"
   assert.deepEqual(nextUnusedMails({ mails, results, count: 0 }), ["c@x.com", "d@x.com", "e@x.com"]);
   assert.deepEqual(nextUnusedMails({ mails, results, count: 2 }), ["c@x.com", "d@x.com"]);
   assert.deepEqual(nextUnusedMails({ mails, results: [], count: 0 }), mails);
+});
+
+test("nextUnusedMails: the 10 sale accounts are never offered, even with no results", () => {
+  const mails = [...SALE_ACCOUNT_MAILS, "muse8upmd@myyportfolio.cyou", "muse9raxr@sideproject.cyou"];
+  assert.deepEqual(nextUnusedMails({ mails, results: [], count: 0 }), [
+    "muse8upmd@myyportfolio.cyou",
+    "muse9raxr@sideproject.cyou",
+  ]);
+  assert.equal(SALE_ACCOUNT_MAILS.length, 10);
+  assert.ok(SALE_ACCOUNT_MAILS.every((m) => isSaleAccount(m)));
+  assert.ok(isSaleAccount("MUSE14UOUN@MYYPORTFOLIO.CYOU"), "case-insensitive");
+  assert.equal(isSaleAccount("muse8upmd@myyportfolio.cyou"), false);
+});
+
+test("sale accounts in code match mails.txt, and the first offered mail is muse8", () => {
+  const all = loadMailList(); // the real mails.txt
+  for (const m of SALE_ACCOUNT_MAILS) {
+    assert.ok(all.includes(m), m + " is not in mails.txt — the list drifted");
+  }
+  const next = nextUnusedMails({ mails: all, results: [], count: 3 });
+  assert.deepEqual(next, [
+    "muse8upmd@myyportfolio.cyou",
+    "muse9raxr@sideproject.cyou",
+    "muse10jgzg@devlink.bond",
+  ]);
 });
 
 test("loadMailList: skips comments and blanks", () => {

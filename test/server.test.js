@@ -81,6 +81,20 @@ test("invalid gap values are rejected with 400 and no run starts", async () => {
   }
 });
 
+test("a batch naming a sale account is refused with 400", async () => {
+  const { status, body } = await postStart({
+    gmail: "g@gmail.com",
+    mails: ["muse8upmd@myyportfolio.cyou", "muse14uoun@myyportfolio.cyou"],
+    countries: ["us"],
+    gapMinSec: 0,
+    gapMaxSec: 0,
+  });
+  assert.equal(status, 400);
+  assert.match(String(body.error || ""), /muse14uoun@myyportfolio\.cyou/);
+  assert.match(String(body.error || ""), /sale/i);
+  assert.equal(runner.running, false);
+});
+
 test("gap 0/0 starts a batch that runs back to back", async () => {
   const started = Date.now();
   const { status } = await postStart({
