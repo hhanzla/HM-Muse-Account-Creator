@@ -54,6 +54,31 @@ test("classifyCreationPage: login page", () => {
   assert.equal(classifyCreationPage({ url: "https://muse.ai/", title: "", text: "Log in to Muse to continue" }).state, "login");
 });
 
+test("classifyCreationPage: profile form (first name, last name, date of birth)", () => {
+  const r = classifyCreationPage({
+    url: "https://muse.ai/",
+    title: "",
+    text: "Tell us about yourself — First name, Last name, Date of birth. Continue.",
+  });
+  assert.equal(r.state, "profile");
+});
+
+test("classifyCreationPage: profile needs all three signals", () => {
+  assert.notEqual(
+    classifyCreationPage({ url: "https://muse.ai/", title: "", text: "First name, Last name — continue." }).state,
+    "profile"
+  );
+});
+
+test("classifyCreationPage: profile beats the waitlist text", () => {
+  const r = classifyCreationPage({
+    url: "https://muse.ai/",
+    title: "",
+    text: "First name Last name Date of birth — join the waitlist after this step.",
+  });
+  assert.equal(r.state, "profile");
+});
+
 test("classifyCreationPage: unknown when nothing matches", () => {
   const r = classifyCreationPage({ url: "https://muse.ai/", title: "", text: "Something entirely different." });
   assert.equal(r.state, "unknown");
