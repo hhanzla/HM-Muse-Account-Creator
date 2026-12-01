@@ -9,12 +9,11 @@
  * API:
  *   GET  /                        — the control page
  *   GET  /api/status              — run state + log + Gmail/VPN status
- *   GET  /api/mails/next?count=N  — the next unused muse mails
- *   POST /api/start { gmail, mails[], countries[], gapMinSec, gapMaxSec, headed } — start a batch (202)
+ *   POST /api/start { gmail, count, countries[], gapMinSec, gapMaxSec, headed } — start a batch (202)
  *   POST /api/stop                — stop the run
  *   POST /api/otp { code }        — type a code by hand (manual fallback)
  *   GET  /api/results             — data/results.json rows
- *   GET  /api/auth/gmail?which=creator|forward — start Gmail OAuth
+ *   GET  /api/auth/gmail?which=creator — start Gmail OAuth
  *   GET  /api/auth/gmail/callback — Google redirects back here
  *
  * Nothing here talks to the panel or Firestore — the creator writes
@@ -127,18 +126,6 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // The next unused muse mails, for prefilling the webpage.
-    if (req.method === "GET" && pathname === "/api/mails/next") {
-      const count = Math.max(1, Math.min(100, parseInt(url.searchParams.get("count") || "10", 10) || 10));
-      const mails = resultsLib.nextUnusedMails({
-        mails: resultsLib.loadMailList(),
-        results: resultsLib.loadResults(),
-        count,
-      });
-      sendJson(res, 200, { mails, count: mails.length });
-      return;
-    }
-
     if (req.method === "POST" && pathname === "/api/start") {
       if (runner.running) {
         sendJson(res, 409, { error: "A run is already going. Stop it first." });
@@ -157,9 +144,14 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 400, { error: "Enter the creation Gmail (CREATOR_GMAIL in .env, or in the form)." });
         return;
       }
-      const mails = [...new Set((Array.isArray(data && data.mails) ? data.mails : []).map((m) => String(m).trim().toLowerCase()).filter(Boolean))];
-      if (!mails.length) {
-        sendJson(res, 400, { error: "Enter at least one domain mail to create." });
+      // How many accounts to attempt on the ONE creation Gmail
+      // (1–100; a batch is N attempts on the same Gmail — accounts
+      // after the first fail at the already-logged-in guard, which
+      // is expected).
+      const countRaw = data && data.count;
+      const count = countRaw === undefined || countRaw === null || countRaw === "" ? 10 : Number(countRaw);
+      if (!Number.isInteger(count) || count < 1 || count > 100) {
+        sendJson(res, 400, { error: "How many must be a whole number from 1 to 100." });
         return;
       }
       // VPN countries for this run (US first by default). The list is
@@ -172,30 +164,6 @@ const server = http.createServer(async (req, res) => {
       const ovpnDir = process.env.OVPN_DIR || path.join(__dirname, "config", "ovpn");
       if (!readLocations(ovpnDir, countries).length) {
         sendJson(res, 400, { error: "No .ovpn files found for " + countries.join(", ").toUpperCase() + " — add Surfshark configs for those countries to config/ovpn/ first." });
-        return;
-      }
-      const bad = mails.filter((m) => !isEmail(m));
-      if (bad.length) {
-        sendJson(res, 400, { error: "Not valid email addresses: " + bad.join(", ") });
-        return;
-      }
-      // Refuse mails that are already created (results.json is the record).
-      const done = new Set(
-        resultsLib.loadResults()
-          .filter((r) => r.status === "created" || r.status === "created_needs_email_change")
-          .map((r) => String(r.domainMail || "").toLowerCase())
-      );
-      const already = mails.filter((m) => done.has(m));
-      if (already.length) {
-        sendJson(res, 400, { error: "Already created — pick fresh mails: " + already.join(", ") });
-        return;
-      }
-      // Refuse the 10 sale accounts — they already have Muse accounts
-      // and must never be creation targets (2026-12-01: muse14 was
-      // offered in a batch because it had no results row).
-      const sale = mails.filter((m) => resultsLib.isSaleAccount(m));
-      if (sale.length) {
-        sendJson(res, 400, { error: "Sale accounts — they already have Muse accounts, pick fresh mails instead: " + sale.join(", ") });
         return;
       }
       // Gap after each account (seconds, from the form). 0/0 = no gap.
@@ -212,8 +180,8 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 400, { error: "The max gap must be at least the min gap." });
         return;
       }
-      runner.start({ mails, gmail, countries, gapMinMs, gapMaxMs, headed: data && data.headed === true });
-      sendJson(res, 202, { ok: true, started: true, total: mails.length, gmail, countries, headed: runner.headed });
+      runner.start({ count, gmail, countries, gapMinMs, gapMaxMs, headed: data && data.headed === true });
+      sendJson(res, 202, { ok: true, started: true, total: count, gmail, countries, headed: runner.headed });
       return;
     }
 
@@ -246,11 +214,11 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // Start Gmail OAuth for one inbox ("creator" or "forward").
+    // Start Gmail OAuth for the creator inbox.
     if (req.method === "GET" && pathname === "/api/auth/gmail") {
       const which = url.searchParams.get("which") || "creator";
-      if (which !== "creator" && which !== "forward") {
-        sendJson(res, 400, { error: "which must be creator or forward." });
+      if (which !== "creator") {
+        sendJson(res, 400, { error: "which must be creator." });
         return;
       }
       try {
@@ -279,7 +247,7 @@ const server = http.createServer(async (req, res) => {
       const sep = state.indexOf(":");
       const which = sep > 0 ? state.slice(0, sep) : "";
       const token = sep > 0 ? state.slice(sep + 1) : "";
-      if (!code || (which !== "creator" && which !== "forward") || !consumeGmailState(token)) {
+      if (!code || which !== "creator" || !consumeGmailState(token)) {
         redirectBack("bad_state");
         return;
       }

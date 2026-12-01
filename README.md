@@ -1,18 +1,21 @@
 # HM Muse Account Creator — Phase 2
 
 Creates Muse accounts on Hanzla's Windows laptop, automatically.
-One Gmail, switched to a domain mail each time — the same two steps
-Hanzla does by hand:
+One Gmail — the account is created on the Gmail itself. The same
+steps Hanzla does by hand:
 
 1. **Create with a Gmail** — Muse accounts can ONLY be created with
    Gmail. VPN OFF → muse.ai → Gmail → OTP → a profile form asks for
    first name, last name and date of birth (filled with a random 18+
-   identity — the accounts are sold on, no real identity is used) →
+   identity — the accounts are sold on, no real identity is used;
+   the step is conditional — if the page goes straight to the
+   waitlist, no profile form is waited for) →
    the waitlist page appears.
 2. **Beat the waitlist with Surfshark** — VPN ON (a server in one
    of the countries where Muse is available — US first, then Canada,
    Japan, Singapore, Mexico, Australia, UK) → reload → the waitlist
-   disappears. If a verification is asked for, the script trims the
+   disappears. A disclosure screen can appear after the reload —
+   the script clicks its Continue button. If a verification is asked for, the script trims the
    URL (removes the verification part, keeps up to `access`) and
    reloads; if that fails it switches to the next server. One working
    location yields 10–20 accounts, so the script stays on it for the
@@ -20,18 +23,15 @@ Hanzla does by hand:
    arbitrary (Hanzla confirmed Muse is available in exactly these
    countries) — it lives in `VPN_COUNTRIES` in `.env`, and the
    webpage lets you pick which countries a run uses.
-3. **Change the email in Settings to the domain mail** — the OTP for
-   the new mail arrives via HM Mails forwarding to
-   hazzimasood@gmail.com. Then the NEXT account is created on the
-   SAME Gmail again. Repeat.
+3. **Done — the account exists on the Gmail.** A batch is N attempts on the same Gmail — accounts after the first fail at the already-logged-in guard, which is expected.
 
 A small local webpage (`http://127.0.0.1:8787`) controls it: how many
-accounts, which mails, Start / Stop, live log, manual OTP box.
+accounts, Start / Stop, live log, manual OTP box.
 
 **Creation only.** No bot, no redemptions, no token operations —
 the Telegram bot is Phase 3 and comes later. The script NEVER writes
 to the panel's Firestore: results land in `data/results.json`
-(email, domain mail, `createdAt`, status) for import into the panel
+(creation Gmail, `createdAt`, status) for import into the panel
 later. `createdAt` is the moment the signup OTP is accepted — the
 panel's 48h timer runs from there.
 
@@ -84,16 +84,14 @@ npm start
 
 ## How the webpage works
 
-- **Gmail connect** — two buttons: connect the creation Gmail and
-  connect hazzimasood (forward). Each opens Google's consent screen
-  once; the token is saved in `config/gmail-<which>-token.json` on
-  this laptop only. Without a connection, the page asks you to type
-  each OTP by hand instead (a box appears with a countdown).
-- **New batch** — the creation Gmail, how many accounts, the VPN
+- **Gmail connect** — one button: connect the creation Gmail. It
+  opens Google's consent screen once; the token is saved in
+  `config/gmail-creator-token.json` on this laptop only. Without a
+  connection, the page asks you to type each OTP by hand instead (a
+  box appears with a countdown).
+- **New batch** — the creation Gmail, how many accounts, and the VPN
   countries to use (checkboxes, US first — a country with no .ovpn
-  files shows disabled), and the domain mails (one per line). "Fill
-  next unused" picks the next unused mails from `mails.txt` (the 100
-  claimed muse mails) — mails already created are never offered again.
+  files shows disabled).
 - **Start / Stop** — Start runs the batch in the background. The "Gap after each account" field sets the wait between accounts in seconds (min–max, default 0 = no gap, so accounts run back to back). Stop ends the run after the current step: the browser closes and the VPN drops.
 - **Browser window dikhao (headed mode)** — tick the checkbox on the New-batch form to watch the browser work in a visible window instead of headless. It runs in slow motion (300ms between actions) so the clicks and typing are followable live. If an account fails, its window stays open so you can see exactly what happened — close the window and the next account starts (or it continues on its own after 5 minutes). Same thing via `.env`: `CREATOR_HEADED=1` turns headed on for every run; either the checkbox or the env var opts in. Headless stays the default when both are off.
 - **Live log** — every step, with attempts + seconds left while
@@ -108,7 +106,6 @@ One row per account:
 ```json
 {
   "gmail": "creator@gmail.com",
-  "domainMail": "muse8upmd@myyportfolio.cyou",
   "createdAt": "2026-12-01T06:00:00.000Z",
   "accessedAt": "2026-12-01T06:02:00.000Z",
   "status": "created",
@@ -118,9 +115,7 @@ One row per account:
 }
 ```
 
-Statuses: `created` · `created_needs_email_change` (account exists,
-still on the Gmail — the Settings email-change step could not find
-its UI; retry it by hand or re-run) · `failed` · `stopped`.
+Statuses: `created` · `failed` · `stopped`.
 
 ## VPN rotation (large sets)
 
@@ -171,19 +166,9 @@ file-level:
   stuck, and the submit is clicked again at ~5s if the form has not
   advanced. If it still stalls, the error says whether the email
   field still holds a value.)
-- The 10 sale accounts (muse1–7 + muse12–14) are never creation
-  targets: the webpage never offers them and a batch naming one is
-  refused with a 400.
-- The **email-change step in Settings is the least proven part** —
-  its UI has never been seen. If it cannot find the email field it
-  degrades to `created_needs_email_change` instead of failing the
-  account; the account is still created and usable on the Gmail.
 - OpenVPN needs Administrator rights on Windows; without them the
   VPN step fails and the waitlist cannot be bypassed.
-- Meta has banned farmed Muse accounts in bulk before. Fuel
-  accounts are disposable by design (they are single-use), but the
-  10 sale accounts are NEVER touched by this script — it only
-  creates new accounts on the domain mails you give it.
+- Meta has banned farmed Muse accounts in bulk before.
 
 ## Tests
 
