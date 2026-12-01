@@ -119,3 +119,95 @@ test("a working location that fails later in the run is dropped", async () => {
   assert.equal(runner.workingLocation && runner.workingLocation.id, "us-lax");
   assert.ok(runner.failedLocations.has("us-nyc"));
 });
+
+test("gap 0/0 skips the wait entirely — accounts run back to back", async () => {
+  const locations = [
+    { id: "us-nyc", label: "US NYC", country: "us", file: "nyc.ovpn", files: ["nyc.ovpn"] },
+  ];
+  let n = 0;
+  const createFn = async (opts) => {
+    n++;
+    return {
+      gmail: opts.gmail, domainMail: opts.domainMail,
+      createdAt: "2026-12-01T06:00:00.000Z", accessedAt: "2026-12-01T06:01:00.000Z",
+      status: "created", error: "", vpnLocation: "us-nyc",
+    };
+  };
+  const vpnFactory = () => ({ locations: () => locations, disconnect: async () => {} });
+  process.env.CREATOR_RESULTS_FILE = path.join(tmpDir, "results-gap0.json");
+  delete require.cache[require.resolve("../lib/results")];
+  delete require.cache[require.resolve("../lib/runner")];
+  const { Runner: RunnerGap0 } = require("../lib/runner");
+  const { loadResults: loadResultsGap0 } = require("../lib/results");
+  const runner = new RunnerGap0({ createFn, vpnFactory });
+  const started = Date.now();
+  assert.equal(runner.start({ mails: ["e@x.com", "f@x.com"], gmail: "g@gmail.com", gapMinMs: 0, gapMaxMs: 0 }), true);
+  await runner._runPromise;
+  const elapsed = Date.now() - started;
+  assert.equal(n, 2);
+  assert.ok(elapsed < 1500, "gap-0 run took " + elapsed + "ms, expected < 1500ms");
+  assert.ok(runner.logLines.some((l) => /No gap/.test(l.msg)));
+  const rows = loadResultsGap0();
+  assert.equal(rows.length, 2);
+  assert.ok(rows.every((r) => r.status === "created"));
+});
+
+test("a gap range is respected — the run waits inside [min, max]", async () => {
+  const locations = [
+    { id: "us-nyc", label: "US NYC", country: "us", file: "nyc.ovpn", files: ["nyc.ovpn"] },
+  ];
+  let n = 0;
+  const createFn = async (opts) => {
+    n++;
+    return {
+      gmail: opts.gmail, domainMail: opts.domainMail,
+      createdAt: "2026-12-01T06:00:00.000Z", accessedAt: "2026-12-01T06:01:00.000Z",
+      status: "created", error: "", vpnLocation: "us-nyc",
+    };
+  };
+  const vpnFactory = () => ({ locations: () => locations, disconnect: async () => {} });
+  process.env.CREATOR_RESULTS_FILE = path.join(tmpDir, "results-gaprange.json");
+  delete require.cache[require.resolve("../lib/results")];
+  delete require.cache[require.resolve("../lib/runner")];
+  const { Runner: RunnerGap } = require("../lib/runner");
+  const runner = new RunnerGap({ createFn, vpnFactory });
+  const started = Date.now();
+  assert.equal(runner.start({ mails: ["g@x.com", "h@x.com"], gmail: "g@gmail.com", gapMinMs: 1000, gapMaxMs: 1000 }), true);
+  await runner._runPromise;
+  const elapsed = Date.now() - started;
+  assert.equal(n, 2);
+  assert.ok(elapsed >= 900, "gap run took " + elapsed + "ms, expected >= 900ms for a 1s gap");
+  assert.ok(elapsed < 4000, "gap run took " + elapsed + "ms, expected < 4000ms");
+  assert.ok(runner.logLines.some((l) => /Waiting 1s before the next account/.test(l.msg)));
+});
+
+test("stop during the gap ends the run within ~1s", async () => {
+  const locations = [
+    { id: "us-nyc", label: "US NYC", country: "us", file: "nyc.ovpn", files: ["nyc.ovpn"] },
+  ];
+  let n = 0;
+  const createFn = async (opts) => {
+    n++;
+    return {
+      gmail: opts.gmail, domainMail: opts.domainMail,
+      createdAt: "2026-12-01T06:00:00.000Z", accessedAt: "2026-12-01T06:01:00.000Z",
+      status: "created", error: "", vpnLocation: "us-nyc",
+    };
+  };
+  const vpnFactory = () => ({ locations: () => locations, disconnect: async () => {} });
+  process.env.CREATOR_RESULTS_FILE = path.join(tmpDir, "results-gapstop.json");
+  delete require.cache[require.resolve("../lib/results")];
+  delete require.cache[require.resolve("../lib/runner")];
+  const { Runner: RunnerStop } = require("../lib/runner");
+  const { loadResults: loadResultsStop } = require("../lib/results");
+  const runner = new RunnerStop({ createFn, vpnFactory });
+  assert.equal(runner.start({ mails: ["i@x.com", "j@x.com"], gmail: "g@gmail.com", gapMinMs: 30000, gapMaxMs: 30000 }), true);
+  // Stop 300ms into the 30s gap (the first account finishes instantly).
+  setTimeout(() => { runner.stop().catch(() => {}); }, 300);
+  const started = Date.now();
+  await runner._runPromise;
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 3000, "stop took " + elapsed + "ms, expected < 3000ms");
+  assert.equal(n, 1); // the second account never started
+  assert.equal(loadResultsStop().length, 1);
+});
