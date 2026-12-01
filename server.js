@@ -10,7 +10,7 @@
  *   GET  /                        — the control page
  *   GET  /api/status              — run state + log + Gmail/VPN status
  *   GET  /api/mails/next?count=N  — the next unused muse mails
- *   POST /api/start { gmail, mails[], countries[], gapMinSec, gapMaxSec } — start a batch (202)
+ *   POST /api/start { gmail, mails[], countries[], gapMinSec, gapMaxSec, headed } — start a batch (202)
  *   POST /api/stop                — stop the run
  *   POST /api/otp { code }        — type a code by hand (manual fallback)
  *   GET  /api/results             — data/results.json rows
@@ -212,8 +212,8 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 400, { error: "The max gap must be at least the min gap." });
         return;
       }
-      runner.start({ mails, gmail, countries, gapMinMs, gapMaxMs });
-      sendJson(res, 202, { ok: true, started: true, total: mails.length, gmail, countries });
+      runner.start({ mails, gmail, countries, gapMinMs, gapMaxMs, headed: data && data.headed === true });
+      sendJson(res, 202, { ok: true, started: true, total: mails.length, gmail, countries, headed: runner.headed });
       return;
     }
 

@@ -92,6 +92,7 @@ npm start
   next unused" picks the next unused mails from `mails.txt` (the 100
   claimed muse mails) — mails already created are never offered again.
 - **Start / Stop** — Start runs the batch in the background. The "Gap after each account" field sets the wait between accounts in seconds (min–max, default 0 = no gap, so accounts run back to back). Stop ends the run after the current step: the browser closes and the VPN drops.
+- **Browser window dikhao (headed mode)** — tick the checkbox on the New-batch form to watch the browser work in a visible window instead of headless. It runs in slow motion (300ms between actions) so the clicks and typing are followable live. If an account fails, its window stays open so you can see exactly what happened — close the window and the next account starts (or it continues on its own after 5 minutes). Same thing via `.env`: `CREATOR_HEADED=1` turns headed on for every run; either the checkbox or the env var opts in. Headless stays the default when both are off.
 - **Live log** — every step, with attempts + seconds left while
   waiting for an OTP. Nothing ever spins forever: OTP waits cap at
   120s, manual OTPs at 5 min.
@@ -156,11 +157,17 @@ file-level:
   muse.ai at all, so the first live run on the laptop is the real
   test. Every failure logs exactly what the page looked like
   (URL, inputs, buttons — never values), so the flow can be fixed
-  from the log. (2026-12-01 fix: the signup submit used to click the
+  from the log. (2026-12-01 fixes: the signup submit used to click the
   header "Log in" button instead of the form's Continue button, so
   the code entry never appeared — submits now use the form's own
   submit button, poll for the code entry for up to 20s, and press
-  Enter once as a retry.)
+  Enter once as a retry. Then the form still never advanced after a
+  correct Continue click — the click was landing before React
+  hydrated the form — so the page now waits for network idle before
+  the form is touched, the filled email is read back to confirm it
+  stuck, and the submit is clicked again at ~5s if the form has not
+  advanced. If it still stalls, the error says whether the email
+  field still holds a value.)
 - The 10 sale accounts (muse1–7 + muse12–14) are never creation
   targets: the webpage never offers them and a batch naming one is
   refused with a 400.
