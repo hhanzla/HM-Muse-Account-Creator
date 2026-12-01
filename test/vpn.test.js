@@ -63,6 +63,25 @@ test("parseOvpnFilename: all seven countries + versioned names", () => {
   assert.equal(parseOvpnFilename(""), null);
 });
 
+test("parseOvpnFilename: real Surfshark underscore names (downloads use _udp/_tcp)", () => {
+  // The files Surfshark actually serves use an UNDERSCORE, not a dot,
+  // before udp/tcp — this is the form Hanzla hit live on his laptop.
+  assert.deepEqual(parseOvpnFilename("us-nyc.prod.surfshark.com_udp.ovpn"), { id: "us-nyc", label: "US NYC" });
+  assert.deepEqual(parseOvpnFilename("us-nyc.prod.surfshark.com_tcp.ovpn"), { id: "us-nyc", label: "US NYC" });
+  assert.deepEqual(parseOvpnFilename("us-lax-v123.prod.surfshark.com_tcp.ovpn"), { id: "us-lax", label: "US LAX" });
+  assert.deepEqual(parseOvpnFilename("ca-tor.prod.surfshark.com_udp.ovpn"), { id: "ca-tor", label: "CA TOR" });
+  assert.deepEqual(parseOvpnFilename("jp-tok.prod.surfshark.com_udp.ovpn"), { id: "jp-tok", label: "JP TOK" });
+  assert.deepEqual(parseOvpnFilename("sg-sng.prod.surfshark.com_udp.ovpn"), { id: "sg-sng", label: "SG SNG" });
+  assert.deepEqual(parseOvpnFilename("mx-qro.prod.surfshark.com_udp.ovpn"), { id: "mx-qro", label: "MX QRO" });
+  assert.deepEqual(parseOvpnFilename("au-syd.prod.surfshark.com_udp.ovpn"), { id: "au-syd", label: "AU SYD" });
+  assert.deepEqual(parseOvpnFilename("uk-lon.prod.surfshark.com_udp.ovpn"), { id: "uk-lon", label: "UK LON" });
+  // The older dot form is still accepted.
+  assert.deepEqual(parseOvpnFilename("us-nyc.prod.surfshark.com.udp.ovpn"), { id: "us-nyc", label: "US NYC" });
+  assert.equal(parseOvpnFilename("us-nyc.prod.surfshark.com.ovpn"), null);
+  assert.equal(parseOvpnFilename("random-file.ovpn"), null);
+  assert.equal(parseOvpnFilename(""), null);
+});
+
 test("countryOf: two-letter prefix, uk counts as gb", () => {
   assert.equal(countryOf({ id: "us-nyc" }), "us");
   assert.equal(countryOf({ id: "uk-lon" }), "gb");
@@ -95,6 +114,29 @@ test("listLocations: country priority order, one entry per city, all files kept 
   assert.equal(nyc.file, "us-nyc-v1.prod.surfshark.com.udp.ovpn");
 });
 
+test("listLocations: underscore names group by city, udp first", () => {
+  const files = [
+    "ca-tor.prod.surfshark.com_udp.ovpn",
+    "us-nyc.prod.surfshark.com_tcp.ovpn",
+    "us-nyc-v2.prod.surfshark.com_udp.ovpn",
+    "us-nyc-v1.prod.surfshark.com_udp.ovpn",
+    "jp-tok.prod.surfshark.com_udp.ovpn",
+    "uk-lon.prod.surfshark.com_udp.ovpn",
+    "de-ber.prod.surfshark.com_udp.ovpn",
+    "not-a-config.txt",
+  ];
+  const list = listLocations(files);
+  assert.deepEqual(list.map((l) => l.id), ["us-nyc", "ca-tor", "jp-tok", "uk-lon"]);
+  const nyc = list[0];
+  assert.equal(nyc.country, "us");
+  assert.deepEqual(nyc.files, [
+    "us-nyc-v1.prod.surfshark.com_udp.ovpn",
+    "us-nyc-v2.prod.surfshark.com_udp.ovpn",
+    "us-nyc.prod.surfshark.com_tcp.ovpn",
+  ]);
+  assert.equal(nyc.file, "us-nyc-v1.prod.surfshark.com_udp.ovpn");
+});
+
 test("listLocations: a custom country list reorders + filters", () => {
   const files = [
     "us-nyc.prod.surfshark.com.udp.ovpn",
@@ -120,6 +162,38 @@ test("readLocations: reads a real directory, [] when missing", () => {
   assert.deepEqual(list.map((l) => l.id), ["us-atl", "us-bos", "ca-van"]);
   assert.deepEqual(readLocations(path.join(os.tmpdir(), "no-such-dir-" + Date.now())), []);
 });
+
+// The real downloaded set (78 files, gitignored — present on the laptop
+// and in this workspace, absent on a fresh checkout). Skipped when the
+// folder is not there, so a clean clone still passes.
+const REAL_OVPN_DIR = path.join(__dirname, "..", "config", "ovpn");
+const HAS_REAL_OVPN =
+  fs.existsSync(REAL_OVPN_DIR) &&
+  fs.readdirSync(REAL_OVPN_DIR).some((n) => n.endsWith(".ovpn"));
+
+test(
+  "readLocations: real config/ovpn folder — 78 files, 39 cities, all 7 countries",
+  { skip: !HAS_REAL_OVPN },
+  () => {
+    const list = readLocations(REAL_OVPN_DIR);
+    assert.equal(list.length, 39);
+    const counts = new Map(groupByCountry(list).map((g) => [g.code, g.count]));
+    assert.deepEqual([...counts.entries()], [
+      ["us", 24],
+      ["ca", 3],
+      ["jp", 1],
+      ["sg", 1],
+      ["mx", 1],
+      ["au", 5],
+      ["gb", 4],
+    ]);
+    // Every city has its tcp+udp pair, udp preferred first.
+    for (const loc of list) {
+      assert.equal(loc.files.length, 2);
+      assert.match(loc.file, /[._]udp\.ovpn$/i);
+    }
+  }
+);
 
 test("groupByCountry: counts per country, in first-appearance order", () => {
   const groups = groupByCountry([
