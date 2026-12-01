@@ -27,6 +27,8 @@ const Module = require("node:module");
 const { EventEmitter } = require("node:events");
 const {
   createAccount,
+  bypassWaitlist,
+  connectVpnOnce,
   findEmailInput,
   findCodeInput,
   findProfileForm,
@@ -621,6 +623,11 @@ test("cantCreateError: the refusal message matches the popup text", () => {
   assert.ok(RE_CANT_CREATE.test("You can't create an account right now"));
   assert.ok(RE_CANT_CREATE.test("You can’t create an account right now")); // curly apostrophe
   assert.ok(!RE_CANT_CREATE.test("Create your account"));
+  // The live 22:19 PKT popup says "a new account" — the old regex
+  // missed it entirely (it only matched "create an account").
+  assert.ok(RE_CANT_CREATE.test("You can't create a new account right now."));
+  assert.ok(RE_CANT_CREATE.test("You can’t create a new account right now.")); // curly apostrophe
+  assert.ok(!RE_CANT_CREATE.test("You can't create a new account")); // no "right now"
 });
 
 test("createAccount: a 'can't create' popup after the submit fails the mail with CANT_CREATE", async () => {
@@ -650,6 +657,55 @@ test("createAccount: a 'can't create' popup after the submit fails the mail with
     );
     assert.ok(Date.now() - started < 10000, "the popup fails fast, no 20s code-input wait");
     assert.equal(ok.clicked, 1, "OK was clicked once");
+    assert.ok(logs.some((m) => /can't be created right now — OK clicked/.test(m)), "the dismissal was logged");
+  } finally {
+    restore();
+  }
+});
+
+test("createAccount: a 'can't create' popup after the profile submit fails the mail with CANT_CREATE", async () => {
+  // The live 1 Dec 22:19 PKT case, replayed: code accepted, profile
+  // filled and submitted, then "You can't create a new account right
+  // now." on the "Finish creating your account" page. The profile
+  // poll must fail the mail at once — the live run sat on "Profile
+  // form still showing — waiting…" (0s→16s) then the unknown poll
+  // until Hanzla stopped it himself.
+  const { page, root, prof, sentAt } = signupFlowWithProfile();
+  let ok = null;
+  prof.cont.onClick = () => {
+    ok = root.append(new FakeEl({ tag: "button", text: "OK" }));
+    page.setState("https://muse.ai/", PROFILE_TEXT + "\nYou can't create a new account right now.\nPlease try again later.");
+  };
+  const provider = recordingProvider([], () => ({
+    code: "399912",
+    dateMs: sentAt() + 50,
+    from: "notification@email.meta.com",
+    subject: "Use code 399912 to log in",
+  }));
+  const restore = stubPlaywright(page);
+  try {
+    const logs = [];
+    await assert.rejects(
+      () =>
+        createAccount({
+          ...SIGNUP_OPTS,
+          onLog: (m) => logs.push(m),
+          otpProvider: provider,
+          profilePollIntervalMs: 50,
+          profilePollWindowMs: 200,
+        }),
+      (err) => {
+        assert.equal(err.code, "CANT_CREATE");
+        assert.match(err.message, /can't be created right now/);
+        return true;
+      }
+    );
+    assert.ok(FIRST_NAMES.includes(prof.first.value), "the profile was filled first — the popup came after the submit");
+    assert.ok(ok && ok.clicked === 1, "OK was clicked once");
+    assert.ok(
+      !logs.some((m) => /Profile form still showing/.test(m)),
+      "no 'still showing' wait lines: " + JSON.stringify(logs)
+    );
     assert.ok(logs.some((m) => /can't be created right now — OK clicked/.test(m)), "the dismissal was logged");
   } finally {
     restore();
@@ -2433,6 +2489,335 @@ test("waitForExistingAccountAdvance: a screen that never advances fails only aft
     logs.some((m) => /Existing-account screen still showing — waiting… \(\d+s\/\d+s\)/.test(m)),
     "the poll waited instead of failing at once: " + JSON.stringify(logs)
   );
+});
+
+// ---------- the refusal popup in the settle polls ----------
+// The live 1 Dec 22:19 PKT run: the popup appeared on the profile
+// page after Confirm, and the profile poll sat on "Profile form
+// still showing — waiting…" (0s→16s) then the unknown poll, until
+// Hanzla stopped the run. Every settle poll now checks for the
+// popup on each iteration and fails the mail with CANT_CREATE at
+// once — no window burned, no headed hold.
+
+// A page whose body text is the given screen PLUS the refusal
+// popup, with its OK button in the DOM.
+function popupPage(bodyText) {
+  const root = new FakeEl({ tag: "div" });
+  const ok = root.append(new FakeEl({ tag: "button", text: "OK" }));
+  const page = new FakePage(root, { url: "https://muse.ai/", bodyText });
+  return { page, root, ok };
+}
+
+const CANT_CREATE_TEXT = "You can't create a new account right now.\nPlease try again later.";
+
+test("waitForProfileAdvance: a 'can't create' popup fails the mail with CANT_CREATE, no 30s wait", async () => {
+  const { page, ok } = popupPage(PROFILE_TEXT + "\n" + CANT_CREATE_TEXT);
+  const logs = [];
+  const started = Date.now();
+  await assert.rejects(
+    () =>
+      waitForProfileAdvance({
+        page,
+        onLog: (m) => logs.push(m),
+        isStopped: () => false,
+        intervalMs: 10,
+        windowMs: 30000,
+      }),
+    (err) => {
+      assert.equal(err.code, "CANT_CREATE");
+      return true;
+    }
+  );
+  assert.ok(Date.now() - started < 5000, "fails on the first iteration, not after the window");
+  assert.equal(ok.clicked, 1, "OK was clicked once");
+  assert.ok(
+    !logs.some((m) => /Profile form still showing/.test(m)),
+    "no 'still showing' lines — the live run burned 0s→16s on them: " + JSON.stringify(logs)
+  );
+});
+
+test("waitForKnownState: a 'can't create' popup fails the mail with CANT_CREATE, no 30s wait", async () => {
+  const { page, ok } = popupPage("Loading…\n" + CANT_CREATE_TEXT);
+  const started = Date.now();
+  await assert.rejects(
+    () =>
+      waitForKnownState({
+        page,
+        onLog: () => {},
+        isStopped: () => false,
+        intervalMs: 10,
+        windowMs: 30000,
+      }),
+    (err) => {
+      assert.equal(err.code, "CANT_CREATE");
+      return true;
+    }
+  );
+  assert.ok(Date.now() - started < 5000, "fails on the first iteration, not after the window");
+  assert.equal(ok.clicked, 1, "OK was clicked once");
+});
+
+test("waitForDisclosureAdvance: a 'can't create' popup fails the mail with CANT_CREATE, no 30s wait", async () => {
+  const { page, ok } = popupPage(DISCLOSURE_TEXT + "\n" + CANT_CREATE_TEXT);
+  const started = Date.now();
+  await assert.rejects(
+    () =>
+      waitForDisclosureAdvance({
+        page,
+        onLog: () => {},
+        isStopped: () => false,
+        intervalMs: 10,
+        windowMs: 30000,
+      }),
+    (err) => {
+      assert.equal(err.code, "CANT_CREATE");
+      return true;
+    }
+  );
+  assert.ok(Date.now() - started < 5000, "fails on the first iteration, not after the window");
+  assert.equal(ok.clicked, 1, "OK was clicked once");
+});
+
+test("waitForExistingAccountAdvance: a 'can't create' popup fails the mail with CANT_CREATE, no 30s wait", async () => {
+  const { page, ok } = popupPage(EXISTING_ACCOUNT_TEXT + "\n" + CANT_CREATE_TEXT);
+  const started = Date.now();
+  await assert.rejects(
+    () =>
+      waitForExistingAccountAdvance({
+        page,
+        onLog: () => {},
+        isStopped: () => false,
+        intervalMs: 10,
+        windowMs: 30000,
+      }),
+    (err) => {
+      assert.equal(err.code, "CANT_CREATE");
+      return true;
+    }
+  );
+  assert.ok(Date.now() - started < 5000, "fails on the first iteration, not after the window");
+  assert.equal(ok.clicked, 1, "OK was clicked once");
+});
+
+// ---------- VPN from the start ("VPN start se connect rakho") ----------
+
+const US_NYC = { id: "us-nyc", label: "US NYC", country: "us", file: "nyc.ovpn", files: ["nyc.ovpn"] };
+const US_LAX = { id: "us-lax", label: "US LAX", country: "us", file: "lax.ovpn", files: ["lax.ovpn"] };
+
+test("connectVpnOnce: tries the preferred location first and returns it", async () => {
+  const tried = [];
+  const vpn = {
+    connect: async (loc) => { tried.push(loc.id); },
+    disconnect: async () => {},
+  };
+  const got = await connectVpnOnce({
+    vpn,
+    locations: [US_NYC, US_LAX],
+    preferred: US_LAX,
+    failedLocations: new Set(),
+    onLog: () => {},
+    isStopped: () => false,
+  });
+  assert.equal(got.id, "us-lax", "preferred first");
+  assert.deepEqual(tried, ["us-lax"], "one connect only");
+});
+
+test("connectVpnOnce: skips a failed city and connects the next one", async () => {
+  const tried = [];
+  const vpn = {
+    connect: async (loc) => {
+      tried.push(loc.id);
+      if (loc.id === "us-nyc") throw new Error("tunnel failed");
+    },
+    disconnect: async () => {},
+  };
+  const failed = new Set();
+  const got = await connectVpnOnce({
+    vpn,
+    locations: [US_NYC, US_LAX],
+    preferred: US_NYC,
+    failedLocations: failed,
+    onLog: () => {},
+    isStopped: () => false,
+  });
+  assert.equal(got.id, "us-lax");
+  assert.deepEqual(tried, ["us-nyc", "us-lax"]);
+  assert.ok(failed.has("us-nyc"), "the failed city is remembered for the run");
+});
+
+test("connectVpnOnce: throws when no location connects", async () => {
+  const vpn = {
+    connect: async () => { throw new Error("tunnel failed"); },
+    disconnect: async () => {},
+  };
+  await assert.rejects(
+    () =>
+      connectVpnOnce({
+        vpn,
+        locations: [US_NYC],
+        preferred: null,
+        failedLocations: new Set(),
+        onLog: () => {},
+        isStopped: () => false,
+      }),
+    (err) => {
+      assert.match(err.message, /Could not connect the VPN at the start/);
+      assert.match(err.message, /us-nyc/);
+      return true;
+    }
+  );
+});
+
+test("bypassWaitlist: alreadyConnected reloads without connecting again", async () => {
+  const root = new FakeEl({ tag: "div" });
+  const page = new FakePage(root, { url: "https://muse.ai/access", bodyText: WAITLIST_TEXT });
+  page._onReload = async () => {
+    landOnChat(page, root);
+  };
+  let connects = 0;
+  const vpn = {
+    connect: async () => { connects++; },
+    disconnect: async () => {},
+  };
+  const got = await bypassWaitlist({
+    page,
+    vpn,
+    locations: [US_NYC],
+    preferred: US_NYC,
+    failedLocations: new Set(),
+    onLog: () => {},
+    isStopped: () => false,
+    alreadyConnected: true,
+  });
+  assert.equal(got.id, "us-nyc", "the already-connected location is returned");
+  assert.equal(connects, 0, "no second connect — the clarification (1 Dec 22:19 PKT)");
+});
+
+test("bypassWaitlist: alreadyConnected and still waitlisted fails without a reconnect", async () => {
+  const root = new FakeEl({ tag: "div" });
+  const page = new FakePage(root, { url: "https://muse.ai/access", bodyText: WAITLIST_TEXT });
+  let connects = 0;
+  const vpn = {
+    connect: async () => { connects++; },
+    disconnect: async () => {},
+  };
+  await assert.rejects(
+    () =>
+      bypassWaitlist({
+        page,
+        vpn,
+        locations: [US_NYC],
+        preferred: US_NYC,
+        failedLocations: new Set(),
+        onLog: () => {},
+        isStopped: () => false,
+        alreadyConnected: true,
+      }),
+    (err) => {
+      assert.match(err.message, /Still on the waitlist with the VPN connected from the start/);
+      return true;
+    }
+  );
+  assert.equal(connects, 0, "no reconnect even when the waitlist persists");
+});
+
+test("bypassWaitlist: without alreadyConnected it connects the VPN, then reloads (today's behavior)", async () => {
+  const root = new FakeEl({ tag: "div" });
+  const page = new FakePage(root, { url: "https://muse.ai/access", bodyText: WAITLIST_TEXT });
+  page._onReload = async () => {
+    landOnChat(page, root);
+  };
+  let connects = 0;
+  const vpn = {
+    connect: async () => { connects++; },
+    disconnect: async () => {},
+  };
+  const got = await bypassWaitlist({
+    page,
+    vpn,
+    locations: [US_NYC],
+    preferred: US_NYC,
+    failedLocations: new Set(),
+    onLog: () => {},
+    isStopped: () => false,
+  });
+  assert.equal(got.id, "us-nyc");
+  assert.equal(connects, 1, "one connect, as before");
+});
+
+test("createAccount with vpnFromStart: the VPN connects once before muse.ai opens, and never again", async () => {
+  // Hanzla's "VPN start se connect rakho" (1 Dec 22:19 PKT): the
+  // tunnel is up before the first goto and stays up for the whole
+  // account — the waitlist bypass must not connect it again.
+  const { page, sentAt } = signupFlow();
+  const events = [];
+  const vpn = {
+    disconnect: async () => { events.push("disconnect"); },
+    connect: async (loc) => { events.push("connect:" + loc.id); },
+  };
+  const origGoto = page.goto.bind(page);
+  page.goto = async (url) => {
+    events.push("goto");
+    return origGoto(url);
+  };
+  const provider = recordingProvider([], () => ({
+    code: "399912",
+    dateMs: sentAt() + 50,
+    from: "notification@email.meta.com",
+    subject: "Use code 399912 to log in",
+  }));
+  const restore = stubPlaywright(page);
+  try {
+    const row = await createAccount({
+      ...SIGNUP_OPTS,
+      vpn,
+      vpnLocations: [US_NYC],
+      vpnFromStart: true,
+      otpProvider: provider,
+    });
+    assert.equal(row.status, "created");
+    assert.equal(row.vpnLocation, "us-nyc", "the account records the start-VPN location");
+    assert.deepEqual(events.slice(0, 2), ["connect:us-nyc", "goto"], "connect first, then the first goto: " + JSON.stringify(events));
+    assert.equal(events.filter((e) => e.startsWith("connect:")).length, 1, "exactly one connect — no bypass reconnect (the chat loaded directly)");
+    assert.ok(!events.includes("disconnect"), "no VPN-off disconnect at the start: " + JSON.stringify(events));
+  } finally {
+    restore();
+  }
+});
+
+test("createAccount without vpnFromStart: VPN is disconnected at the start and never connected (today's behavior)", async () => {
+  const { page, sentAt } = signupFlow();
+  const events = [];
+  const vpn = {
+    disconnect: async () => { events.push("disconnect"); },
+    connect: async (loc) => { events.push("connect:" + loc.id); },
+  };
+  const origGoto = page.goto.bind(page);
+  page.goto = async (url) => {
+    events.push("goto");
+    return origGoto(url);
+  };
+  const provider = recordingProvider([], () => ({
+    code: "399912",
+    dateMs: sentAt() + 50,
+    from: "notification@email.meta.com",
+    subject: "Use code 399912 to log in",
+  }));
+  const restore = stubPlaywright(page);
+  try {
+    const row = await createAccount({
+      ...SIGNUP_OPTS,
+      vpn,
+      vpnLocations: [US_NYC],
+      otpProvider: provider,
+    });
+    assert.equal(row.status, "created");
+    assert.equal(row.vpnLocation, "", "no VPN location — the bypass never ran");
+    assert.deepEqual(events.slice(0, 2), ["disconnect", "goto"], "VPN off first, then the first goto: " + JSON.stringify(events));
+    assert.ok(!events.some((e) => e.startsWith("connect:")), "no connect at all — the chat loaded directly, no waitlist");
+  } finally {
+    restore();
+  }
 });
 
 test("createAccount: a disclosure that shows 'Continuing…' for a while still advances to the chat", async () => {
