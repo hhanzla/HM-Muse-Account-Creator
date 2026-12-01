@@ -224,8 +224,17 @@ test("nextLocation: accepts a Set of failed ids (the runner passes its shared Se
 test("buildOpenVpnCommand: args shape, credentials never in the output", () => {
   const cmd = buildOpenVpnCommand({ bin: "openvpn", ovpnFile: "C:\\vpn\\us-nyc.ovpn", credsFile: "C:\\Temp\\creds.txt" });
   assert.equal(cmd.bin, "openvpn");
-  assert.deepEqual(cmd.args, ["--config", "C:\\vpn\\us-nyc.ovpn", "--auth-user-pass", "C:\\Temp\\creds.txt", "--auth-nocache"]);
+  assert.deepEqual(cmd.args, ["--config", "C:\\vpn\\us-nyc.ovpn", "--auth-user-pass", "C:\\Temp\\creds.txt", "--auth-nocache", "--disable-dco"]);
   assert.equal(buildOpenVpnCommand({ ovpnFile: "x.ovpn", credsFile: "c.txt" }).bin, "openvpn");
+});
+
+test("buildOpenVpnCommand: always disables DCO (wintun instead of the broken ovpn-dco driver)", () => {
+  // 2026-12-02: the DCO driver fails on Hanzla's laptop with
+  // "Access is denied" / "in use or disabled" even with Device
+  // Manager OK and no process holding it, and the Surfshark app
+  // fails the same way — so every connect must bypass DCO.
+  const cmd = buildOpenVpnCommand({ bin: "openvpn", ovpnFile: "us-ash.ovpn", credsFile: "creds.txt" });
+  assert.ok(cmd.args.includes("--disable-dco"), "args must include --disable-dco, got: " + cmd.args.join(" "));
 });
 
 // --- VpnController.connect with a fake openvpn process ---
