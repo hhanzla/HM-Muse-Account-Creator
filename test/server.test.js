@@ -1,10 +1,14 @@
 /**
- * server.test.js — the /api/start gap field.
+ * server.test.js — the /api/start gap field + the email.txt batch.
  *
  * The server runs on an ephemeral port with a stubbed Runner (no
  * browser, no real VPN, no real Gmail). Env is set BEFORE requiring
- * the server (it reads the results path + .ovpn dir at require
- * time). A fake .ovpn file makes the /api/start .ovpn check pass.
+ * the server (it reads the results path + .ovpn dir + email.txt path
+ * at require time). A fake .ovpn file makes the /api/start .ovpn
+ * check pass. The batch is the tmp email.txt list (2 mails) — no
+ * creation Gmail, no count: every run attempts the whole list, and
+ * re-runs skip the mails already created, so tests that start a run
+ * delete the results file first.
  */
 "use strict";
 
@@ -16,10 +20,16 @@ const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "creator-server-"));
 process.env.CREATE_GAP_MIN_MS = "5";
 process.env.CREATE_GAP_MAX_MS = "10";
 process.env.CREATOR_RESULTS_FILE = path.join(tmpDir, "results.json");
+const resultsFile = process.env.CREATOR_RESULTS_FILE;
 const ovpnDir = path.join(tmpDir, "ovpn");
 fs.mkdirSync(ovpnDir, { recursive: true });
 fs.writeFileSync(path.join(ovpnDir, "us-nyc.prod.surfshark.com.udp.ovpn"), "");
 process.env.OVPN_DIR = ovpnDir;
+// The batch list for every /api/start in this file.
+const emailListFile = path.join(tmpDir, "email.txt");
+const EMAIL_LIST_TEXT = "muse9xxxx@devlink.bond\nmuse10yyyy@myyportfolio.cyou\n";
+fs.writeFileSync(emailListFile, EMAIL_LIST_TEXT);
+process.env.CREATOR_EMAIL_LIST_FILE = emailListFile;
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -59,6 +69,12 @@ async function postStart(body) {
   return { status: r.status, body: d };
 }
 
+// A fresh batch: delete the results file so no mail is skipped as
+// already created.
+function freshResults() {
+  try { fs.unlinkSync(resultsFile); } catch { /* already gone */ }
+}
+
 test("invalid gap values are rejected with 400 and no run starts", async () => {
   const bad = [
     { gapMinSec: -1, gapMaxSec: 0 },
@@ -69,8 +85,6 @@ test("invalid gap values are rejected with 400 and no run starts", async () => {
   ];
   for (let i = 0; i < bad.length; i++) {
     const { status, body } = await postStart({
-      gmail: "g@gmail.com",
-      count: 1,
       countries: ["us"],
       ...bad[i],
     });
@@ -80,41 +94,64 @@ test("invalid gap values are rejected with 400 and no run starts", async () => {
   }
 });
 
+test("a missing email.txt is a 400 before any browser opens", async () => {
+  fs.renameSync(emailListFile, emailListFile + ".bak");
+  try {
+    const { status, body } = await postStart({ countries: ["us"], gapMinSec: 0, gapMaxSec: 0 });
+    assert.equal(status, 400);
+    assert.match(String(body.error || ""), /email\.txt not found/);
+    assert.equal(runner.running, false, "no run started");
+  } finally {
+    fs.renameSync(emailListFile + ".bak", emailListFile);
+  }
+});
+
+test("an empty email.txt is a 400 before any browser opens", async () => {
+  fs.writeFileSync(emailListFile, "\n");
+  try {
+    const { status, body } = await postStart({ countries: ["us"], gapMinSec: 0, gapMaxSec: 0 });
+    assert.equal(status, 400);
+    assert.match(String(body.error || ""), /email\.txt is empty/);
+    assert.equal(runner.running, false, "no run started");
+  } finally {
+    fs.writeFileSync(emailListFile, EMAIL_LIST_TEXT);
+  }
+});
+
 test("gap 0/0 starts a batch that runs back to back", async () => {
+  freshResults();
   const started = Date.now();
-  const before = loadResults().length;
-  const { status } = await postStart({
-    gmail: "g@gmail.com",
-    count: 2,
+  const { status, body } = await postStart({
     countries: ["us"],
     gapMinSec: 0,
     gapMaxSec: 0,
   });
   assert.equal(status, 202);
+  assert.equal(body.total, 2, "the whole email.txt list, 2 mails");
   await runner._runPromise;
   const elapsed = Date.now() - started;
   assert.ok(elapsed < 2000, "gap-0 run took " + elapsed + "ms, expected < 2000ms");
-  const rows = loadResults().slice(before);
+  const rows = loadResults();
   assert.equal(rows.length, 2);
   assert.ok(rows.every((r) => r.status === "created"));
+  assert.deepEqual(rows.map((r) => r.gmail), ["muse9xxxx@devlink.bond", "muse10yyyy@myyportfolio.cyou"]);
   assert.ok(rows.every((r) => !("domainMail" in r)), "no domainMail field — the flow has no domain mail");
 });
 
 test("no gap fields falls back to the .env gap", async () => {
-  const before = loadResults().length;
+  freshResults();
   const { status } = await postStart({
-    gmail: "g@gmail.com",
-    count: 1,
     countries: ["us"],
   });
   assert.equal(status, 202);
   await runner._runPromise;
-  const rows = loadResults().slice(before);
-  assert.equal(rows.length, 1);
+  const rows = loadResults();
+  assert.equal(rows.length, 2);
   assert.equal(rows[0].status, "created");
 });
 
 test("headed: true is accepted and forwarded to the run", async () => {
+  freshResults();
   const seen = [];
   const prev = runner._createFn;
   runner._createFn = async (opts) => {
@@ -123,8 +160,6 @@ test("headed: true is accepted and forwarded to the run", async () => {
   };
   try {
     const { status, body } = await postStart({
-      gmail: "g@gmail.com",
-      count: 1,
       countries: ["us"],
       headed: true,
       gapMinSec: 0,
@@ -133,10 +168,17 @@ test("headed: true is accepted and forwarded to the run", async () => {
     assert.equal(status, 202);
     assert.equal(body.headed, true);
     await runner._runPromise;
-    assert.deepEqual(seen, [true]);
+    assert.deepEqual(seen, [true, true], "one call per mail in email.txt");
   } finally {
     runner._createFn = prev;
   }
+});
+
+test("the Gmail connect accepts only the OTP inbox — no creation Gmail", async () => {
+  const r = await fetch(`http://127.0.0.1:${port}/api/auth/gmail?which=creator`);
+  assert.equal(r.status, 400, "which=creator is rejected");
+  const d = await r.json().catch(() => ({}));
+  assert.match(String(d.error || ""), /which must be otp/);
 });
 
 test("the form has a headed checkbox, off by default, sent with the batch", () => {
@@ -155,24 +197,25 @@ test("the form defaults the gap to 0/0", () => {
   assert.ok(html.includes("gapMaxSec"));
 });
 
-test("invalid count values are rejected with 400 and no run starts", async () => {
-  const bad = [0, 101, 1.5, "abc"];
-  for (const count of bad) {
-    const { status, body } = await postStart({ gmail: "g@gmail.com", count, countries: ["us"] });
-    assert.equal(status, 400, "count " + JSON.stringify(count) + " should be 400, got " + status);
-    assert.match(String(body.error || ""), /how many/i);
-    assert.equal(runner.running, false);
-  }
-});
-
-test("the form exposes only the creation controls", () => {
+test("the form exposes only the email.txt batch controls", () => {
   const html = fs.readFileSync(path.join(__dirname, "..", "public", "index.html"), "utf8");
   assert.ok(!html.includes('id="mails"'), "no leftover mails textarea");
   assert.ok(!html.includes("fill-next"), "no fill-next button");
   assert.ok(!html.includes("connect-forward"), "no second Gmail connect button");
   assert.ok(!html.includes("/api/mails/next"), "no mails endpoint call");
-  assert.ok(html.includes('id="count"'), "how-many input stays");
-  assert.ok(html.includes("count,"), "the batch sends a count, not mails");
+  // No creation Gmail anywhere on the page: no Gmail input, no count.
+  assert.ok(!html.includes('id="gmail"'), "no creation-Gmail input");
+  assert.ok(!html.includes('id="count"'), "no how-many input");
+  assert.ok(!html.includes("connect-creator"), "no creation-Gmail connect button");
+  assert.ok(!html.includes("which=creator"), "no creation-Gmail auth link");
+  assert.ok(!html.includes("CREATOR_GMAIL"), "no CREATOR_GMAIL reference");
+  assert.ok(!html.includes("hanzlahorror"), "no creation Gmail address");
+  // The batch is the email.txt list; the Gmail connect is the OTP inbox.
+  assert.ok(html.includes('id="email-list-status"'), "email.txt status line");
+  assert.ok(html.includes('id="connect-otp"'), "OTP-inbox connect button");
+  assert.ok(html.includes("which=otp"), "OTP-inbox auth link");
+  assert.ok(html.includes("OTP inbox"), "OTP inbox card");
+  assert.ok(html.includes("email.txt"), "the mail list is named");
   assert.ok(html.includes('id="log"'), "logs sidebar stays");
   assert.ok(html.includes("layout"), "two-column layout");
 });

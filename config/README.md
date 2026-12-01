@@ -8,8 +8,11 @@ What goes here (on the laptop only):
   alone has dozens of cities). The script rotates across cities,
   tries several servers per city when the tunnel fails, and remembers
   which cities failed for the whole run.
-- `gmail-creator-token.json` — created automatically when you connect
-  the creation Gmail on the webpage (OAuth consent).
+- `gmail-otp-token.json` — created automatically when you connect
+  the OTP inbox on the webpage (OAuth consent). It is the token for
+  the inbox in `FORWARD_GMAIL` (the Gmail the muse-mails forward
+  to); the script reads signup OTPs from that inbox. The file name
+  is generic on purpose — no Gmail address in it.
 
 ## VPN countries
 

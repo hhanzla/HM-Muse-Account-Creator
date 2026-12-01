@@ -5,7 +5,8 @@
  * path at require time). The browser work is stubbed: createFn records
  * what it was given, and the VPN is a stub with two locations.
  * The results file is a temp file — the real data/results.json is
- * never touched.
+ * never touched. The batch is the email.txt list: one mail per
+ * account, in order — no creation Gmail, no count.
  */
 "use strict";
 
@@ -18,11 +19,69 @@ process.env.CREATE_GAP_MIN_MS = "5";
 process.env.CREATE_GAP_MAX_MS = "10";
 process.env.CREATOR_RESULTS_FILE = path.join(tmpDir, "results.json");
 process.env.OVPN_DIR = path.join(tmpDir, "ovpn"); // empty — no real VPN
+// A sample email.txt for the getStatus/emailList tests.
+const emailListFile = path.join(tmpDir, "email.txt");
+fs.writeFileSync(
+  emailListFile,
+  "muse9xxxx@devlink.bond\nmuse10yyyy@myyportfolio.cyou\nmuse11zzzz@sideproject.cyou\n"
+);
+process.env.CREATOR_EMAIL_LIST_FILE = emailListFile;
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { Runner } = require("../lib/runner");
 const { loadResults } = require("../lib/results");
+
+const MAIL1 = "muse9xxxx@devlink.bond";
+const MAIL2 = "muse10yyyy@myyportfolio.cyou";
+const MAIL3 = "muse11zzzz@sideproject.cyou";
+const MAIL4 = "muse12aaaa@devlink.bond";
+
+function createdRow(gmail, vpnLocation) {
+  return {
+    gmail,
+    createdAt: "2026-12-01T06:00:00.000Z",
+    accessedAt: "2026-12-01T06:02:00.000Z",
+    status: "created",
+    error: "",
+    vpnLocation: vpnLocation || "us-lax",
+  };
+}
+
+test("getStatus reports the email.txt list and the OTP inbox", () => {
+  // Runs before any batch: the results file is still empty, so all
+  // 3 mails in the sample email.txt are still to do.
+  const runner = new Runner({
+    createFn: async () => ({}),
+    vpnFactory: () => ({ locations: () => [], disconnect: async () => {} }),
+  });
+  const status = runner.getStatus();
+  assert.deepEqual(status.emailList, {
+    available: true,
+    total: 3,
+    created: 0,
+    remaining: 3,
+    error: "",
+  });
+  assert.deepEqual(status.gmailConnected, { otp: false });
+  assert.equal(typeof status.otpInbox, "string", "otpInbox is always a string");
+  process.env.FORWARD_GMAIL = "hazzimasood@gmail.com";
+  try {
+    assert.equal(runner.getStatus().otpInbox, "hazzimasood@gmail.com", "FORWARD_GMAIL is the OTP inbox address");
+  } finally {
+    delete process.env.FORWARD_GMAIL;
+  }
+});
+
+test("start returns false for an empty mail list", () => {
+  const runner = new Runner({
+    createFn: async () => ({}),
+    vpnFactory: () => ({ locations: () => [], disconnect: async () => {} }),
+  });
+  assert.equal(runner.start({ emails: [] }), false);
+  assert.equal(runner.start({ emails: "not-an-array" }), false);
+  assert.equal(runner.running, false);
+});
 
 test("a run shares one failed-locations set across accounts", async () => {
   const calls = [];
@@ -35,23 +94,9 @@ test("a run shares one failed-locations set across accounts", async () => {
     if (calls.length === 1) {
       // First account: us-nyc failed during its bypass.
       opts.failedLocations.add("us-nyc");
-      return {
-        gmail: opts.gmail,
-        createdAt: "2026-12-01T06:00:00.000Z",
-        accessedAt: "2026-12-01T06:02:00.000Z",
-        status: "created",
-        error: "",
-        vpnLocation: "us-lax",
-      };
+      return createdRow(opts.gmail, "us-lax");
     }
-    return {
-      gmail: opts.gmail,
-      createdAt: "2026-12-01T06:05:00.000Z",
-      accessedAt: "2026-12-01T06:06:00.000Z",
-      status: "created",
-      error: "",
-      vpnLocation: "us-lax",
-    };
+    return createdRow(opts.gmail, "us-lax");
   };
   const vpnFactory = () => ({
     locations: () => locations,
@@ -59,10 +104,13 @@ test("a run shares one failed-locations set across accounts", async () => {
   });
   const runner = new Runner({ createFn, vpnFactory });
 
-  assert.equal(runner.start({ count: 2, gmail: "g@gmail.com", countries: ["us"] }), true);
+  assert.equal(runner.start({ emails: [MAIL1, MAIL2], countries: ["us"] }), true);
   await runner._runPromise;
 
   assert.equal(calls.length, 2);
+  // Each account is created on its own muse-mail from email.txt.
+  assert.equal(calls[0].gmail, MAIL1);
+  assert.equal(calls[1].gmail, MAIL2);
   // The SAME Set object is passed to both accounts…
   assert.equal(calls[0].failedLocations, calls[1].failedLocations);
   // …and the second account sees the first account's failure.
@@ -73,9 +121,79 @@ test("a run shares one failed-locations set across accounts", async () => {
 
   const rows = loadResults();
   assert.equal(rows.length, 2);
-  assert.ok(rows.every((r) => r.gmail === "g@gmail.com"), "every row is on the creation Gmail");
+  assert.deepEqual(rows.map((r) => r.gmail), [MAIL1, MAIL2], "one row per muse-mail, in order");
   assert.ok(rows.every((r) => !("domainMail" in r)), "no domainMail field — the flow has no domain mail");
   assert.ok(rows.every((r) => r.status === "created"));
+});
+
+test("a re-run skips mails already marked created in results.json", async () => {
+  // Fresh results file, pre-seeded with a created row for MAIL1.
+  process.env.CREATOR_RESULTS_FILE = path.join(tmpDir, "results-skip.json");
+  delete require.cache[require.resolve("../lib/results")];
+  delete require.cache[require.resolve("../lib/runner")];
+  const { loadResults: loadSkip } = require("../lib/results");
+  const { saveResults: saveSkip } = require("../lib/results");
+  const { Runner: RunnerSkip } = require("../lib/runner");
+  saveSkip([createdRow(MAIL1, "us-nyc")]);
+  const seen = [];
+  const createFn = async (opts) => {
+    seen.push(opts.gmail);
+    return createdRow(opts.gmail, "us-nyc");
+  };
+  const vpnFactory = () => ({
+    locations: () => [{ id: "us-nyc", label: "US NYC", country: "us", file: "nyc.ovpn", files: ["nyc.ovpn"] }],
+    disconnect: async () => {},
+  });
+  const runner = new RunnerSkip({ createFn, vpnFactory });
+  assert.equal(runner.start({ emails: [MAIL1, MAIL2, MAIL3], countries: ["us"], gapMinMs: 0, gapMaxMs: 0 }), true);
+  await runner._runPromise;
+  assert.deepEqual(seen, [MAIL2, MAIL3], "the already-created mail is never attempted again");
+  assert.ok(
+    runner.logLines.some((l) => /Skipping .* — already created/.test(l.msg)),
+    "the skip is logged"
+  );
+  const rows = loadSkip();
+  assert.equal(rows.length, 3, "seeded row + 2 new rows, no duplicate for the skipped mail");
+  assert.equal(rows.filter((r) => r.gmail === MAIL1).length, 1);
+  assert.ok(rows.every((r) => r.status === "created"));
+});
+
+test("a mail refused with CANT_CREATE is marked failed and the batch goes on", async () => {
+  // Hanzla, 1 Dec 2026: the "you can't create account right now"
+  // popup — OK is clicked, the mail is failed with the reason, and
+  // the batch moves to the next mail, never stopping.
+  process.env.CREATOR_RESULTS_FILE = path.join(tmpDir, "results-cantcreate.json");
+  delete require.cache[require.resolve("../lib/results")];
+  delete require.cache[require.resolve("../lib/runner")];
+  const { loadResults: loadCant } = require("../lib/results");
+  const { Runner: RunnerCant } = require("../lib/runner");
+  let n = 0;
+  const createFn = async (opts) => {
+    n++;
+    if (n === 1) {
+      const err = new Error("Muse said this account can't be created right now — OK clicked, moving to the next mail.");
+      err.code = "CANT_CREATE";
+      throw err;
+    }
+    return createdRow(opts.gmail, "us-nyc");
+  };
+  const vpnFactory = () => ({
+    locations: () => [{ id: "us-nyc", label: "US NYC", country: "us", file: "nyc.ovpn", files: ["nyc.ovpn"] }],
+    disconnect: async () => {},
+  });
+  const runner = new RunnerCant({ createFn, vpnFactory });
+  assert.equal(runner.start({ emails: [MAIL1, MAIL2], countries: ["us"], gapMinMs: 0, gapMaxMs: 0 }), true);
+  await runner._runPromise;
+  assert.equal(n, 2, "the second mail still ran after the popup");
+  const rows = loadCant();
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].gmail, MAIL1);
+  assert.equal(rows[0].status, "failed");
+  assert.match(rows[0].error, /can't be created right now/);
+  assert.equal(rows[1].gmail, MAIL2);
+  assert.equal(rows[1].status, "created");
+  const msgs = runner.logLines.map((l) => l.msg);
+  assert.ok(msgs.some((m) => m === "Total: 1 created, 1 failed."), "summary counts the refused mail as failed");
 });
 
 test("a working location that fails later in the run is dropped", async () => {
@@ -87,19 +205,11 @@ test("a working location that fails later in the run is dropped", async () => {
   const createFn = async (opts) => {
     n++;
     if (n === 1) {
-      return {
-        gmail: opts.gmail,
-        createdAt: "2026-12-01T06:00:00.000Z", accessedAt: "2026-12-01T06:01:00.000Z",
-        status: "created", error: "", vpnLocation: "us-nyc",
-      };
+      return createdRow(opts.gmail, "us-nyc");
     }
     // Second account: us-nyc (the working one) failed during its bypass.
     opts.failedLocations.add("us-nyc");
-    return {
-      gmail: opts.gmail,
-      createdAt: "2026-12-01T06:05:00.000Z", accessedAt: "2026-12-01T06:06:00.000Z",
-      status: "created", error: "", vpnLocation: "us-lax",
-    };
+    return createdRow(opts.gmail, "us-lax");
   };
   const vpnFactory = () => ({
     locations: () => locations,
@@ -111,7 +221,7 @@ test("a working location that fails later in the run is dropped", async () => {
   delete require.cache[require.resolve("../lib/runner")];
   const { Runner: Runner2 } = require("../lib/runner");
   const runner = new Runner2({ createFn, vpnFactory });
-  assert.equal(runner.start({ count: 2, gmail: "g@gmail.com" }), true);
+  assert.equal(runner.start({ emails: [MAIL1, MAIL2] }), true);
   await runner._runPromise;
   assert.equal(n, 2);
   // us-nyc failed in account 2, so it is no longer the working location.
@@ -126,14 +236,7 @@ test("headed is forwarded to the create function (checkbox), and CREATOR_HEADED=
   const seen = [];
   const createFn = async (opts) => {
     seen.push(opts.headed);
-    return {
-      gmail: opts.gmail,
-      createdAt: "2026-12-01T06:00:00.000Z",
-      accessedAt: "2026-12-01T06:01:00.000Z",
-      status: "created",
-      error: "",
-      vpnLocation: "us-nyc",
-    };
+    return createdRow(opts.gmail, "us-nyc");
   };
   const vpnFactory = () => ({ locations: () => locations, disconnect: async () => {} });
 
@@ -143,7 +246,7 @@ test("headed is forwarded to the create function (checkbox), and CREATOR_HEADED=
   delete require.cache[require.resolve("../lib/runner")];
   const { Runner: RunnerHeaded } = require("../lib/runner");
   const runner = new RunnerHeaded({ createFn, vpnFactory });
-  assert.equal(runner.start({ count: 1, gmail: "g@gmail.com", headed: true }), true);
+  assert.equal(runner.start({ emails: [MAIL1], headed: true }), true);
   await runner._runPromise;
   assert.deepEqual(seen, [true]);
   assert.equal(runner.headed, true);
@@ -156,7 +259,7 @@ test("headed is forwarded to the create function (checkbox), and CREATOR_HEADED=
   const { Runner: RunnerEnv } = require("../lib/runner");
   const runnerEnv = new RunnerEnv({ createFn, vpnFactory });
   try {
-    assert.equal(runnerEnv.start({ count: 1, gmail: "g@gmail.com" }), true);
+    assert.equal(runnerEnv.start({ emails: [MAIL1] }), true);
     await runnerEnv._runPromise;
     assert.deepEqual(seen, [true, true]);
   } finally {
@@ -169,7 +272,7 @@ test("headed is forwarded to the create function (checkbox), and CREATOR_HEADED=
   delete require.cache[require.resolve("../lib/runner")];
   const { Runner: RunnerHeadless } = require("../lib/runner");
   const runnerHeadless = new RunnerHeadless({ createFn, vpnFactory });
-  assert.equal(runnerHeadless.start({ count: 1, gmail: "g@gmail.com" }), true);
+  assert.equal(runnerHeadless.start({ emails: [MAIL1] }), true);
   await runnerHeadless._runPromise;
   assert.deepEqual(seen, [true, true, false]);
 });
@@ -181,11 +284,7 @@ test("gap 0/0 skips the wait entirely — accounts run back to back", async () =
   let n = 0;
   const createFn = async (opts) => {
     n++;
-    return {
-      gmail: opts.gmail,
-      createdAt: "2026-12-01T06:00:00.000Z", accessedAt: "2026-12-01T06:01:00.000Z",
-      status: "created", error: "", vpnLocation: "us-nyc",
-    };
+    return createdRow(opts.gmail, "us-nyc");
   };
   const vpnFactory = () => ({ locations: () => locations, disconnect: async () => {} });
   process.env.CREATOR_RESULTS_FILE = path.join(tmpDir, "results-gap0.json");
@@ -195,7 +294,7 @@ test("gap 0/0 skips the wait entirely — accounts run back to back", async () =
   const { loadResults: loadResultsGap0 } = require("../lib/results");
   const runner = new RunnerGap0({ createFn, vpnFactory });
   const started = Date.now();
-  assert.equal(runner.start({ count: 2, gmail: "g@gmail.com", gapMinMs: 0, gapMaxMs: 0 }), true);
+  assert.equal(runner.start({ emails: [MAIL1, MAIL2], gapMinMs: 0, gapMaxMs: 0 }), true);
   await runner._runPromise;
   const elapsed = Date.now() - started;
   assert.equal(n, 2);
@@ -213,11 +312,7 @@ test("a gap range is respected — the run waits inside [min, max]", async () =>
   let n = 0;
   const createFn = async (opts) => {
     n++;
-    return {
-      gmail: opts.gmail,
-      createdAt: "2026-12-01T06:00:00.000Z", accessedAt: "2026-12-01T06:01:00.000Z",
-      status: "created", error: "", vpnLocation: "us-nyc",
-    };
+    return createdRow(opts.gmail, "us-nyc");
   };
   const vpnFactory = () => ({ locations: () => locations, disconnect: async () => {} });
   process.env.CREATOR_RESULTS_FILE = path.join(tmpDir, "results-gaprange.json");
@@ -226,7 +321,7 @@ test("a gap range is respected — the run waits inside [min, max]", async () =>
   const { Runner: RunnerGap } = require("../lib/runner");
   const runner = new RunnerGap({ createFn, vpnFactory });
   const started = Date.now();
-  assert.equal(runner.start({ count: 2, gmail: "g@gmail.com", gapMinMs: 1000, gapMaxMs: 1000 }), true);
+  assert.equal(runner.start({ emails: [MAIL1, MAIL2], gapMinMs: 1000, gapMaxMs: 1000 }), true);
   await runner._runPromise;
   const elapsed = Date.now() - started;
   assert.equal(n, 2);
@@ -242,11 +337,7 @@ test("stop during the gap ends the run within ~1s", async () => {
   let n = 0;
   const createFn = async (opts) => {
     n++;
-    return {
-      gmail: opts.gmail,
-      createdAt: "2026-12-01T06:00:00.000Z", accessedAt: "2026-12-01T06:01:00.000Z",
-      status: "created", error: "", vpnLocation: "us-nyc",
-    };
+    return createdRow(opts.gmail, "us-nyc");
   };
   const vpnFactory = () => ({ locations: () => locations, disconnect: async () => {} });
   process.env.CREATOR_RESULTS_FILE = path.join(tmpDir, "results-gapstop.json");
@@ -255,7 +346,7 @@ test("stop during the gap ends the run within ~1s", async () => {
   const { Runner: RunnerStop } = require("../lib/runner");
   const { loadResults: loadResultsStop } = require("../lib/results");
   const runner = new RunnerStop({ createFn, vpnFactory });
-  assert.equal(runner.start({ count: 2, gmail: "g@gmail.com", gapMinMs: 30000, gapMaxMs: 30000 }), true);
+  assert.equal(runner.start({ emails: [MAIL1, MAIL2], gapMinMs: 30000, gapMaxMs: 30000 }), true);
   // Stop 300ms into the 30s gap (the first account finishes instantly).
   setTimeout(() => { runner.stop().catch(() => {}); }, 300);
   const started = Date.now();
@@ -285,20 +376,16 @@ test("a finished run prints a per-account summary with totals", async () => {
   const createFn = async (opts) => {
     n++;
     if (n === 1) {
-      return {
-        gmail: opts.gmail,
-        createdAt: "2026-12-01T06:00:00.000Z",
-        accessedAt: "2026-12-01T06:02:00.000Z",
-        status: "created",
-        error: "",
-        vpnLocation: "",
-      };
+      return createdRow(opts.gmail, "");
     }
     throw new Error("Profile step did not advance after submitting it");
   };
   const vpnFactory = () => ({ locations: () => [], disconnect: async () => {} });
   const runner = new Runner({ createFn, vpnFactory });
-  assert.equal(runner.start({ count: 2, gmail: "g@gmail.com", countries: ["us"] }), true);
+  // MAIL3/MAIL4: fresh mails for this test — MAIL1/MAIL2 already
+  // have created rows in the shared results file from the first
+  // run test, so a re-run would skip them.
+  assert.equal(runner.start({ emails: [MAIL3, MAIL4], countries: ["us"] }), true);
   await runner._runPromise;
   const msgs = runner.logLines.map((l) => l.msg);
   assert.ok(msgs.some((m) => m === "— Run summary —"), "summary header printed");

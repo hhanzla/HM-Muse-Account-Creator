@@ -3,17 +3,22 @@
  * ===========================================================
  * Runs ONLY on this laptop (127.0.0.1, default port 8787). No login:
  * localhost is the barrier, like the HM B1NS panel's local mode.
- * Open http://127.0.0.1:8787 in the browser, enter how many accounts
- * to create, press Start, watch the log. Stop ends the run.
+ * Open http://127.0.0.1:8787 in the browser, press Start, watch the
+ * log. Stop ends the run.
+ *
+ * The batch reads its mails from email.txt in this folder (one mail
+ * per line — the remaining muse-mails). No creation Gmail anywhere:
+ * signup is on the muse-mail itself, and the OTP comes from the OTP
+ * inbox (hazzimasood@gmail.com, connected on the webpage once).
  *
  * API:
  *   GET  /                        — the control page
- *   GET  /api/status              — run state + log + Gmail/VPN status
- *   POST /api/start { gmail, count, countries[], gapMinSec, gapMaxSec, headed } — start a batch (202)
+ *   GET  /api/status              — run state + log + OTP-inbox/VPN/email.txt status
+ *   POST /api/start { countries[], gapMinSec, gapMaxSec, headed } — start a batch (202)
  *   POST /api/stop                — stop the run
  *   POST /api/otp { code }        — type a code by hand (manual fallback)
  *   GET  /api/results             — data/results.json rows
- *   GET  /api/auth/gmail?which=creator — start Gmail OAuth
+ *   GET  /api/auth/gmail?which=otp — start Gmail OAuth (OTP inbox)
  *   GET  /api/auth/gmail/callback — Google redirects back here
  *
  * Nothing here talks to the panel or Firestore — the creator writes
@@ -30,6 +35,7 @@ const crypto = require("crypto");
 const { Runner, CREATE_GAP_MIN_MS, CREATE_GAP_MAX_MS } = require("./lib/runner");
 const gmailLib = require("./lib/gmail");
 const resultsLib = require("./lib/results");
+const emailListLib = require("./lib/emaillist");
 const { parseCountryList, readLocations } = require("./lib/vpn");
 
 const PORT = parseInt(process.env.CREATOR_PORT || "8787", 10);
@@ -84,10 +90,6 @@ function readBody(req) {
   });
 }
 
-function isEmail(s) {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(s || "").trim());
-}
-
 const MAX_GAP_SEC = 3600; // 1h — a longer gap is never useful
 
 /**
@@ -139,19 +141,15 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 400, { error: "Invalid JSON body." });
         return;
       }
-      const gmail = String((data && data.gmail) || process.env.CREATOR_GMAIL || "").trim().toLowerCase();
-      if (!isEmail(gmail)) {
-        sendJson(res, 400, { error: "Enter the creation Gmail (CREATOR_GMAIL in .env, or in the form)." });
-        return;
-      }
-      // How many accounts to attempt on the ONE creation Gmail
-      // (1–100; a batch is N attempts on the same Gmail — accounts
-      // after the first fail at the already-logged-in guard, which
-      // is expected).
-      const countRaw = data && data.count;
-      const count = countRaw === undefined || countRaw === null || countRaw === "" ? 10 : Number(countRaw);
-      if (!Number.isInteger(count) || count < 1 || count > 100) {
-        sendJson(res, 400, { error: "How many must be a whole number from 1 to 100." });
+      // The batch is the email.txt list: every mail in the file, in
+      // order. Missing/empty/invalid file = 400, before any browser
+      // opens (the runner skips the mails already created, so a
+      // re-run only attempts the ones still missing).
+      let emails;
+      try {
+        emails = emailListLib.readEmailList();
+      } catch (err) {
+        sendJson(res, 400, { error: err.message });
         return;
       }
       // VPN countries for this run (US first by default). The list is
@@ -180,8 +178,8 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 400, { error: "The max gap must be at least the min gap." });
         return;
       }
-      runner.start({ count, gmail, countries, gapMinMs, gapMaxMs, headed: data && data.headed === true });
-      sendJson(res, 202, { ok: true, started: true, total: count, gmail, countries, headed: runner.headed });
+      runner.start({ emails, countries, gapMinMs, gapMaxMs, headed: data && data.headed === true });
+      sendJson(res, 202, { ok: true, started: true, total: emails.length, countries, headed: runner.headed });
       return;
     }
 
@@ -214,11 +212,11 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // Start Gmail OAuth for the creator inbox.
+    // Start Gmail OAuth for the OTP inbox (hazzimasood@gmail.com).
     if (req.method === "GET" && pathname === "/api/auth/gmail") {
-      const which = url.searchParams.get("which") || "creator";
-      if (which !== "creator") {
-        sendJson(res, 400, { error: "which must be creator." });
+      const which = url.searchParams.get("which") || "otp";
+      if (which !== "otp") {
+        sendJson(res, 400, { error: "which must be otp." });
         return;
       }
       try {
@@ -231,7 +229,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // Google redirects back here with ?code=…&state=creator:<token> —
+    // Google redirects back here with ?code=…&state=otp:<token> —
     // exchange the code, save the token for that inbox, go back.
     if (req.method === "GET" && pathname === GMAIL_CALLBACK_PATH) {
       const redirectBack = (result) => {
@@ -247,7 +245,7 @@ const server = http.createServer(async (req, res) => {
       const sep = state.indexOf(":");
       const which = sep > 0 ? state.slice(0, sep) : "";
       const token = sep > 0 ? state.slice(sep + 1) : "";
-      if (!code || which !== "creator" || !consumeGmailState(token)) {
+      if (!code || which !== "otp" || !consumeGmailState(token)) {
         redirectBack("bad_state");
         return;
       }
@@ -272,8 +270,14 @@ const server = http.createServer(async (req, res) => {
 if (require.main === module) {
   server.listen(PORT, HOST, () => {
     console.log(`🛠️  HM Muse Account Creator: http://${HOST}:${PORT}`);
-    console.log(`📧 Creation Gmail: ${process.env.CREATOR_GMAIL || "(not set — fill CREATOR_GMAIL in .env)"}`);
+    try {
+      const mails = emailListLib.readEmailList();
+      console.log(`📧 Mails: email.txt (${mails.length} mail(s) — already-created ones are skipped on a re-run)`);
+    } catch (err) {
+      console.log(`📧 Mails: ${err.message}`);
+    }
     console.log(`📁 Results: data/results.json (import into the panel later)`);
+    console.log(`📬 OTP inbox: ${process.env.FORWARD_GMAIL || "(FORWARD_GMAIL not set in .env — connect the inbox on the page)"}`);
     if (!process.env.SURFSHARK_USER || !process.env.SURFSHARK_PASS) {
       console.warn("⚠️  SURFSHARK_USER / SURFSHARK_PASS are not set — add them to .env before creating.");
     }

@@ -193,7 +193,7 @@ test("classifyCreationPage: disclosure never fires on chat / waitlist / profile 
   );
 });
 
-test("classifyCreationPage: existing account (retry with a Gmail that already has one)", () => {
+test("classifyCreationPage: existing account (retry with a mail that already has one)", () => {
   // Hanzla, 1 Dec 2026, from his own manual logins: after the OTP,
   // no profile form — the page says the account already exists /
   // is already linked to a Meta profile, with Continue + Create new
@@ -221,7 +221,7 @@ test("classifyCreationPage: existing account — the REAL screen (screenshot, 1 
   const text = [
     "Continue with your Meta Account",
     "We found a Meta Account associated with your info. You can use Muse with your existing account, or create a new one instead.",
-    "hanzlahorror@gmail.com",
+    "muse9xxxx@devlink.bond",
     "1 profile will have access to Muse",
     "Continue",
     "Create new account",
