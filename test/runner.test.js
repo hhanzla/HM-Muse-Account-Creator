@@ -447,3 +447,20 @@ test("a finished run prints a per-account summary with totals", async () => {
     "summary prints before the run ends"
   );
 });
+
+test("disconnectVpn: drops the tunnel now, and is a no-op without one", async () => {
+  // The Ctrl+C handler in server.js calls this: the tunnel must be
+  // down before the process exits, or the orphaned openvpn keeps
+  // holding the ovpn-dco adapter (2026-12-01 live incident).
+  const runner = new Runner({
+    createFn: async () => ({}),
+    vpnFactory: () => ({ locations: () => [], disconnect: async () => {} }),
+  });
+  let disconnected = false;
+  runner._vpn = { disconnect: async () => { disconnected = true; } };
+  await runner.disconnectVpn();
+  assert.equal(disconnected, true, "the tunnel disconnect runs");
+  assert.equal(runner._vpn, null, "the vpn handle is cleared");
+  await runner.disconnectVpn(); // no tunnel — no throw, no-op
+  assert.equal(disconnected, true, "second call does not disconnect again");
+});

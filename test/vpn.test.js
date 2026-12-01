@@ -236,27 +236,36 @@ class FakeProc extends EventEmitter {
     this.stdout = new EventEmitter();
     this.stderr = new EventEmitter();
     this.killed = false;
+    this.exitCode = null;
+    this.signalCode = null;
   }
   kill() {
     this.killed = true;
+    this.signalCode = "SIGTERM";
     // Async, like a real process: the exit listener is attached
     // after kill() returns, so a sync emit would be missed.
     setImmediate(() => this.emit("exit", null));
   }
 }
 
-// outcomes: config file path -> "ok" | "fail". Counts spawns.
-function fakeSpawnFactory(outcomes) {
+// outcomes: config file path -> "ok" | "fail" | "hang" (never comes
+// up — the connect timeout path). Counts spawns; `procs` collects
+// every spawned process so a test can assert it was killed.
+function fakeSpawnFactory(outcomes, procs) {
   const calls = [];
   const spawnFn = (bin, args) => {
     const file = args[args.indexOf("--config") + 1];
     calls.push(file);
     const proc = new FakeProc();
+    if (procs) procs.push(proc);
     setImmediate(() => {
       if (outcomes[file] === "ok") {
         proc.stdout.emit("data", Buffer.from("Initialization Sequence Completed\n"));
+      } else if (outcomes[file] === "hang") {
+        // Never emits anything: the tunnel never comes up.
       } else {
         proc.stderr.emit("data", Buffer.from("AUTH_FAILED\n"));
+        proc.exitCode = 1;
         proc.emit("exit", 1);
       }
     });
@@ -310,6 +319,48 @@ test("VpnController.connect: tries at most MAX_FILES_PER_CITY files per city", a
   const loc = { id: "us-mia", label: "US MIA", country: "us", file: files[0], files };
   await assert.rejects(vpn.connect(loc), new RegExp("tried " + MAX_FILES_PER_CITY + " server file"));
   assert.equal(spawnFn.calls.length, MAX_FILES_PER_CITY);
+});
+
+test("VpnController.connect: a connect that times out kills the process — nothing stays running", async () => {
+  // 2026-12-01 live incident: the first us-ash attempt reached
+  // "UDP link remote" but never printed "Initialization Sequence
+  // Completed" in 30s — and the timed-out openvpn kept running,
+  // holding the single ovpn-dco adapter, so every later attempt
+  // failed with "in use or disabled". The rejection must land only
+  // after the process is dead, and the next connect must work.
+  const procs = [];
+  const spawnFn = fakeSpawnFactory({ "hang.ovpn": "hang", "good.ovpn": "ok" }, procs);
+  const vpn = new VpnController({
+    ovpnDir: "",
+    user: "surf-user",
+    pass: "surf-pass",
+    connectTimeoutMs: 50,
+    deps: { spawnFn },
+  });
+  const hangLoc = { id: "us-ash", label: "US ASH", country: "us", file: "hang.ovpn", files: ["hang.ovpn"] };
+  await assert.rejects(vpn.connect(hangLoc), /did not come up within/);
+  assert.equal(procs.length, 1);
+  assert.equal(procs[0].killed, true, "the timed-out openvpn must be killed");
+  assert.equal(vpn._proc, null, "no live process left behind");
+  assert.equal(vpn.isConnected(), false);
+  // The adapter is free again: the next connect comes up.
+  const goodLoc = { id: "us-atl", label: "US ATL", country: "us", file: "good.ovpn", files: ["good.ovpn"] };
+  const got = await vpn.connect(goodLoc);
+  assert.equal(got, goodLoc);
+  assert.equal(vpn.isConnected(), true);
+  await vpn.disconnect();
+});
+
+test("VpnController.connect: a connect that exits early leaves no live process (no kill on a dead proc)", async () => {
+  const procs = [];
+  const spawnFn = fakeSpawnFactory({ "bad.ovpn": "fail" }, procs);
+  const vpn = makeController(spawnFn);
+  const loc = { id: "us-lax", label: "US LAX", country: "us", file: "bad.ovpn", files: ["bad.ovpn"] };
+  await assert.rejects(vpn.connect(loc), /Could not connect to us-lax/);
+  assert.equal(procs.length, 1);
+  assert.equal(procs[0].killed, false, "an already-dead process must not be killed");
+  assert.equal(vpn._proc, null);
+  assert.equal(vpn.isConnected(), false);
 });
 
 test("VpnController.connect: missing Surfshark login fails fast", async () => {
