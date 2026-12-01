@@ -268,6 +268,13 @@ const server = http.createServer(async (req, res) => {
 });
 
 if (require.main === module) {
+  // Ctrl+C / terminal close must never orphan openvpn.exe: stop the
+  // run, drop the VPN tunnel, close the HTTP server, then exit.
+  // (2026-12-01: the 20:03 run was killed with Ctrl+C and its openvpn
+  // kept holding the single ovpn-dco adapter — every later connect
+  // failed "in use or disabled".)
+  process.on("SIGINT", () => void shutdown("SIGINT"));
+  process.on("SIGTERM", () => void shutdown("SIGTERM"));
   server.listen(PORT, HOST, () => {
     console.log(`🛠️  HM Muse Account Creator: http://${HOST}:${PORT}`);
     try {
@@ -284,4 +291,43 @@ if (require.main === module) {
   });
 }
 
-module.exports = { server, runner };
+let shuttingDown = false;
+
+/**
+ * Best-effort graceful shutdown: stop the run, drop the VPN tunnel,
+ * close the HTTP server, then exit. `deps` is for tests: { runner,
+ * server, exit } — defaults are this module's runner/server and
+ * process.exit. Runs once; never hangs (5s force-exit backstop).
+ *
+ * The run is stopped fire-and-forget (stop() waits for the run to
+ * wind down, which can take a while — the exit below does not wait
+ * for it); the VPN disconnect IS awaited, so the tunnel is down
+ * before the process goes away.
+ */
+async function shutdown(signal, deps = {}) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  const r = deps.runner || runner;
+  const s = deps.server || server;
+  const exit = deps.exit || process.exit;
+  console.log("\n" + signal + " — shutting down, disconnecting VPN …");
+  try {
+    const p = r.stop();
+    if (p && typeof p.catch === "function") p.catch(() => {});
+  } catch { /* best effort */ }
+  try {
+    await r.disconnectVpn();
+  } catch { /* best effort */ }
+  const done = () => exit(0);
+  try {
+    s.close(done);
+  } catch {
+    done();
+  }
+  // Backstop, unref'd: it must not hold the process open on its own
+  // (in tests, or after a clean close). If close() hangs, the open
+  // server handle keeps the loop alive, so this still fires.
+  setTimeout(() => exit(0), 5000).unref();
+}
+
+module.exports = { server, runner, shutdown };

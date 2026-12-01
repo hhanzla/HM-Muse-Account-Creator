@@ -33,7 +33,7 @@ process.env.CREATOR_EMAIL_LIST_FILE = emailListFile;
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { server, runner } = require("../server");
+const { server, runner, shutdown } = require("../server");
 const { loadResults } = require("../lib/results");
 
 // No browser, no tunnel: the run just records "created" rows.
@@ -250,4 +250,35 @@ test("the form exposes only the email.txt batch controls", () => {
   assert.ok(html.includes("email.txt"), "the mail list is named");
   assert.ok(html.includes('id="log"'), "logs sidebar stays");
   assert.ok(html.includes("layout"), "two-column layout");
+});
+
+test("shutdown: stops the run, drops the VPN, closes the server, exits 0 — and runs only once", async () => {
+  // 2026-12-01: Ctrl+C orphaned openvpn.exe, which kept holding the
+  // single ovpn-dco adapter — every later connect failed "in use".
+  // The handler is wired with stubbed runner/server/exit (no real
+  // server, no real VPN); the 5s force-exit timer is unref'd, so it
+  // does not hold the test process open.
+  let stopped = false;
+  let disconnected = false;
+  let closed = false;
+  let exited = null;
+  const fakeRunner = {
+    stop: async () => { stopped = true; },
+    disconnectVpn: async () => { disconnected = true; },
+  };
+  const fakeServer = { close: (cb) => { closed = true; cb(); } };
+  const exit = (code) => { exited = code; };
+  await shutdown("SIGINT", { runner: fakeRunner, server: fakeServer, exit });
+  assert.equal(stopped, true, "the run is stopped first");
+  assert.equal(disconnected, true, "the VPN is dropped before exit");
+  assert.equal(closed, true, "the HTTP server is closed");
+  assert.equal(exited, 0, "exits 0");
+  // Second call is a no-op (the runs-once guard).
+  let secondDisconnected = false;
+  await shutdown("SIGTERM", {
+    runner: { stop: async () => {}, disconnectVpn: async () => { secondDisconnected = true; } },
+    server: { close: (cb) => cb() },
+    exit: () => {},
+  });
+  assert.equal(secondDisconnected, false, "a second signal does nothing");
 });
