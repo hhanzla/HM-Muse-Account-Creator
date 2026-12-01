@@ -2,6 +2,7 @@
 # (config/* not config/ — so the README inside can be re-included;
 # git cannot re-include a file under an excluded directory.)
 .env
+email.txt
 config/*
 !config/README.md
 data/
