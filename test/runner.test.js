@@ -73,6 +73,53 @@ test("getStatus reports the email.txt list and the OTP inbox", () => {
   }
 });
 
+test("vpnFromStart is passed through to each account and reported in status", async () => {
+  const seen = [];
+  const createFn = async (opts) => {
+    seen.push(opts.vpnFromStart);
+    return createdRow(opts.gmail, "us-lax");
+  };
+  const vpnFactory = () => ({
+    locations: () => [{ id: "us-nyc", label: "US NYC", country: "us", file: "nyc.ovpn", files: ["nyc.ovpn"] }],
+    disconnect: async () => {},
+  });
+  // Fresh results file for this test (same tmp dir, new name) — the
+  // shared file must stay clean for the failed-locations test below,
+  // which asserts exactly 2 rows in it.
+  process.env.CREATOR_RESULTS_FILE = path.join(tmpDir, "results-vpnfromstart.json");
+  delete require.cache[require.resolve("../lib/results")];
+  delete require.cache[require.resolve("../lib/runner")];
+  const { Runner: RunnerVpn } = require("../lib/runner");
+  const runner = new RunnerVpn({ createFn, vpnFactory });
+  assert.equal(runner.start({ emails: [MAIL1, MAIL2], countries: ["us"], vpnFromStart: true }), true);
+  await runner._runPromise;
+  assert.deepEqual(seen, [true, true], "one flag per account");
+  assert.equal(runner.vpnFromStart, true);
+  assert.equal(runner.getStatus().vpnFromStart, true);
+});
+
+test("vpnFromStart defaults to off", async () => {
+  const seen = [];
+  const createFn = async (opts) => {
+    seen.push(opts.vpnFromStart);
+    return createdRow(opts.gmail, "us-lax");
+  };
+  const vpnFactory = () => ({
+    locations: () => [{ id: "us-nyc", label: "US NYC", country: "us", file: "nyc.ovpn", files: ["nyc.ovpn"] }],
+    disconnect: async () => {},
+  });
+  // Fresh results file for this test — same reason as above.
+  process.env.CREATOR_RESULTS_FILE = path.join(tmpDir, "results-vpnfromstart-off.json");
+  delete require.cache[require.resolve("../lib/results")];
+  delete require.cache[require.resolve("../lib/runner")];
+  const { Runner: RunnerVpnOff } = require("../lib/runner");
+  const runner = new RunnerVpnOff({ createFn, vpnFactory });
+  assert.equal(runner.start({ emails: [MAIL1], countries: ["us"] }), true);
+  await runner._runPromise;
+  assert.deepEqual(seen, [false], "off unless the checkbox says so");
+  assert.equal(runner.getStatus().vpnFromStart, false);
+});
+
 test("start returns false for an empty mail list", () => {
   const runner = new Runner({
     createFn: async () => ({}),

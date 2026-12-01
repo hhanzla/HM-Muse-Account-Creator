@@ -174,6 +174,30 @@ test("headed: true is accepted and forwarded to the run", async () => {
   }
 });
 
+test("vpnFromStart: true is accepted and forwarded to the run", async () => {
+  freshResults();
+  const seen = [];
+  const prev = runner._createFn;
+  runner._createFn = async (opts) => {
+    seen.push(opts.vpnFromStart);
+    return prev(opts);
+  };
+  try {
+    const { status, body } = await postStart({
+      countries: ["us"],
+      vpnFromStart: true,
+      gapMinSec: 0,
+      gapMaxSec: 0,
+    });
+    assert.equal(status, 202);
+    assert.equal(body.vpnFromStart, true);
+    await runner._runPromise;
+    assert.deepEqual(seen, [true, true], "one call per mail in email.txt");
+  } finally {
+    runner._createFn = prev;
+  }
+});
+
 test("the Gmail connect accepts only the OTP inbox — no creation Gmail", async () => {
   const r = await fetch(`http://127.0.0.1:${port}/api/auth/gmail?which=creator`);
   assert.equal(r.status, 400, "which=creator is rejected");
@@ -187,6 +211,14 @@ test("the form has a headed checkbox, off by default, sent with the batch", () =
   assert.ok(html.includes("Browser window dikhao"));
   assert.ok(!/id="headed"[^>]*checked/.test(html), "unchecked by default");
   assert.ok(html.includes('headed: $("headed").checked'));
+});
+
+test("the form has a VPN-from-start checkbox, off by default, sent with the batch", () => {
+  const html = fs.readFileSync(path.join(__dirname, "..", "public", "index.html"), "utf8");
+  assert.match(html, /<input type="checkbox" id="vpn-from-start">/);
+  assert.ok(html.includes("VPN start se connect rakho"));
+  assert.ok(!/id="vpn-from-start"[^>]*checked/.test(html), "unchecked by default");
+  assert.ok(html.includes('vpnFromStart: $("vpn-from-start").checked'));
 });
 
 test("the form defaults the gap to 0/0", () => {
