@@ -228,7 +228,7 @@ test("buildOpenVpnCommand: args shape, credentials never in the output", () => {
   assert.equal(buildOpenVpnCommand({ ovpnFile: "x.ovpn", credsFile: "c.txt" }).bin, "openvpn");
 });
 
-test("buildOpenVpnCommand: always disables DCO (wintun instead of the broken ovpn-dco driver)", () => {
+test("buildOpenVpnCommand: always disables DCO (tap-windows6 instead of the broken ovpn-dco driver)", () => {
   // 2026-12-02: the DCO driver fails on Hanzla's laptop with
   // "Access is denied" / "in use or disabled" even with Device
   // Manager OK and no process holding it, and the Surfshark app

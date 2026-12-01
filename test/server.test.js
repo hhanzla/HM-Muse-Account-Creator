@@ -5,10 +5,11 @@
  * browser, no real VPN, no real Gmail). Env is set BEFORE requiring
  * the server (it reads the results path + .ovpn dir + email.txt path
  * at require time). A fake .ovpn file makes the /api/start .ovpn
- * check pass. The batch is the tmp email.txt list (2 mails) — no
- * creation Gmail, no count: every run attempts the whole list, and
- * re-runs skip the mails already created, so tests that start a run
- * delete the results file first.
+ * check pass. The batch is the tmp email.txt list (2 TARGET mails) —
+ * each account is created with the creation Gmail, then switched to
+ * the next muse-mail: every run attempts the whole list, and re-runs
+ * skip the mails already created, so tests that start a run delete
+ * the results file first.
  */
 "use strict";
 
@@ -30,15 +31,22 @@ const emailListFile = path.join(tmpDir, "email.txt");
 const EMAIL_LIST_TEXT = "muse9xxxx@devlink.bond\nmuse10yyyy@myyportfolio.cyou\n";
 fs.writeFileSync(emailListFile, EMAIL_LIST_TEXT);
 process.env.CREATOR_EMAIL_LIST_FILE = emailListFile;
+// A sample gmail-variants.txt for /api/start validation.
+const variantsFile = path.join(tmpDir, "gmail-variants.txt");
+fs.writeFileSync(variantsFile, "hanzlahorror+var1@gmail.com\nhanzlahorror+var2@gmail.com\n");
+process.env.CREATOR_GMAIL_VARIANTS_FILE = variantsFile;
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { server, runner, shutdown } = require("../server");
 const { loadResults } = require("../lib/results");
 
-// No browser, no tunnel: the run just records "created" rows.
+// No browser, no tunnel: the run just records "created" rows —
+// each on its target muse-mail, as the real engine returns them
+// once the email change succeeds.
 runner._createFn = async (opts) => ({
-  gmail: opts.gmail,
+  gmail: opts.domainMail,
+  domainMail: opts.domainMail,
   createdAt: "2026-12-01T06:00:00.000Z",
   accessedAt: "2026-12-01T06:01:00.000Z",
   status: "created",
@@ -118,6 +126,18 @@ test("an empty email.txt is a 400 before any browser opens", async () => {
   }
 });
 
+test("a missing gmail-variants.txt is a 400 before any browser opens", async () => {
+  fs.renameSync(variantsFile, variantsFile + ".bak");
+  try {
+    const { status, body } = await postStart({ countries: ["us"], gapMinSec: 0, gapMaxSec: 0 });
+    assert.equal(status, 400);
+    assert.match(String(body.error || ""), /gmail-variants\.txt not found/);
+    assert.equal(runner.running, false, "no run started");
+  } finally {
+    fs.renameSync(variantsFile + ".bak", variantsFile);
+  }
+});
+
 test("gap 0/0 starts a batch that runs back to back", async () => {
   freshResults();
   const started = Date.now();
@@ -135,7 +155,7 @@ test("gap 0/0 starts a batch that runs back to back", async () => {
   assert.equal(rows.length, 2);
   assert.ok(rows.every((r) => r.status === "created"));
   assert.deepEqual(rows.map((r) => r.gmail), ["muse9xxxx@devlink.bond", "muse10yyyy@myyportfolio.cyou"]);
-  assert.ok(rows.every((r) => !("domainMail" in r)), "no domainMail field — the flow has no domain mail");
+  assert.deepEqual(rows.map((r) => r.domainMail), ["muse9xxxx@devlink.bond", "muse10yyyy@myyportfolio.cyou"], "the target mail is recorded on every row");
 });
 
 test("no gap fields falls back to the .env gap", async () => {
@@ -174,7 +194,7 @@ test("headed: true is accepted and forwarded to the run", async () => {
   }
 });
 
-test("vpnFromStart: true is accepted and forwarded to the run", async () => {
+test("start carries no start-VPN option — the VPN connects only at the waitlist bypass", async () => {
   freshResults();
   const seen = [];
   const prev = runner._createFn;
@@ -185,24 +205,35 @@ test("vpnFromStart: true is accepted and forwarded to the run", async () => {
   try {
     const { status, body } = await postStart({
       countries: ["us"],
-      vpnFromStart: true,
+      vpnFromStart: true, // a stale client sending it must not revive the feature
       gapMinSec: 0,
       gapMaxSec: 0,
     });
     assert.equal(status, 202);
-    assert.equal(body.vpnFromStart, true);
+    assert.ok(!("vpnFromStart" in body), "no start-VPN field in the response");
     await runner._runPromise;
-    assert.deepEqual(seen, [true, true], "one call per mail in email.txt");
+    assert.deepEqual(seen, [undefined, undefined], "the engine never receives a start-VPN flag");
   } finally {
     runner._createFn = prev;
   }
 });
 
-test("the Gmail connect accepts only the OTP inbox — no creation Gmail", async () => {
-  const r = await fetch(`http://127.0.0.1:${port}/api/auth/gmail?which=creator`);
-  assert.equal(r.status, 400, "which=creator is rejected");
+test("the Gmail connect accepts the creation Gmail and the OTP inbox", async () => {
+  // which=creator starts OAuth for hanzlahorror (signup OTPs arrive
+  // in its own inbox); which=otp for hazzimasood (email-change OTPs
+  // land there). No OAuth client is configured in the test env, so a
+  // valid `which` fails later than validation — the point here is
+  // that neither inbox is rejected as invalid.
+  for (const which of ["creator", "otp"]) {
+    const r = await fetch(`http://127.0.0.1:${port}/api/auth/gmail?which=${which}`);
+    assert.notEqual(r.status, 400, "which=" + which + " is a valid inbox");
+    const d = await r.json().catch(() => ({}));
+    assert.ok(!/which must be/.test(String(d.error || "")), "no which-validation error for " + which);
+  }
+  const r = await fetch(`http://127.0.0.1:${port}/api/auth/gmail?which=bogus`);
+  assert.equal(r.status, 400, "an unknown inbox is rejected");
   const d = await r.json().catch(() => ({}));
-  assert.match(String(d.error || ""), /which must be otp/);
+  assert.match(String(d.error || ""), /which must be creator or otp/);
 });
 
 test("the form has a headed checkbox, off by default, sent with the batch", () => {
@@ -213,12 +244,11 @@ test("the form has a headed checkbox, off by default, sent with the batch", () =
   assert.ok(html.includes('headed: $("headed").checked'));
 });
 
-test("the form has a VPN-from-start checkbox, off by default, sent with the batch", () => {
+test("the form has no VPN-from-start checkbox — the feature was removed", () => {
   const html = fs.readFileSync(path.join(__dirname, "..", "public", "index.html"), "utf8");
-  assert.match(html, /<input type="checkbox" id="vpn-from-start">/);
-  assert.ok(html.includes("VPN start se connect rakho"));
-  assert.ok(!/id="vpn-from-start"[^>]*checked/.test(html), "unchecked by default");
-  assert.ok(html.includes('vpnFromStart: $("vpn-from-start").checked'));
+  assert.ok(!html.includes('id="vpn-from-start"'), "no start-VPN checkbox");
+  assert.ok(!html.includes("VPN start se connect rakho"), "no start-VPN label");
+  assert.ok(!html.includes("vpnFromStart"), "no start-VPN flag anywhere on the page");
 });
 
 test("the form defaults the gap to 0/0", () => {
@@ -229,19 +259,22 @@ test("the form defaults the gap to 0/0", () => {
   assert.ok(html.includes("gapMaxSec"));
 });
 
-test("the form exposes only the email.txt batch controls", () => {
+test("the form exposes the email.txt batch controls and both Gmail connects", () => {
   const html = fs.readFileSync(path.join(__dirname, "..", "public", "index.html"), "utf8");
   assert.ok(!html.includes('id="mails"'), "no leftover mails textarea");
   assert.ok(!html.includes("fill-next"), "no fill-next button");
   assert.ok(!html.includes("connect-forward"), "no second Gmail connect button");
   assert.ok(!html.includes("/api/mails/next"), "no mails endpoint call");
-  // No creation Gmail anywhere on the page: no Gmail input, no count.
+  // No count input — the batch is the whole email.txt list.
   assert.ok(!html.includes('id="gmail"'), "no creation-Gmail input");
   assert.ok(!html.includes('id="count"'), "no how-many input");
-  assert.ok(!html.includes("connect-creator"), "no creation-Gmail connect button");
-  assert.ok(!html.includes("which=creator"), "no creation-Gmail auth link");
-  assert.ok(!html.includes("CREATOR_GMAIL"), "no CREATOR_GMAIL reference");
-  assert.ok(!html.includes("hanzlahorror"), "no creation Gmail address");
+  // Both Gmails are connected on the page: the creation Gmail
+  // (signup OTPs) and the OTP inbox (email-change OTPs).
+  assert.ok(html.includes('id="connect-creator"'), "creation-Gmail connect button");
+  assert.ok(html.includes("which=creator"), "creation-Gmail auth link");
+  assert.ok(html.includes("CREATOR_GMAIL"), "CREATOR_GMAIL reference");
+  assert.ok(html.includes("hanzlahorror"), "creation Gmail address");
+  assert.ok(html.includes('id="gmail-creator"'), "creation Gmail card");
   // The batch is the email.txt list; the Gmail connect is the OTP inbox.
   assert.ok(html.includes('id="email-list-status"'), "email.txt status line");
   assert.ok(html.includes('id="connect-otp"'), "OTP-inbox connect button");
