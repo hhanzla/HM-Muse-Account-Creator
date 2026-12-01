@@ -214,6 +214,13 @@ test("nextLocation: walks in order, skips failed, wraps once, null when all fail
   assert.equal(nextLocation([], 0, []), null);
 });
 
+test("nextLocation: accepts a Set of failed ids (the runner passes its shared Set)", () => {
+  const locs = [{ id: "us-nyc" }, { id: "us-lax" }, { id: "us-mia" }];
+  assert.deepEqual(nextLocation(locs, 0, new Set(["us-nyc"])).location.id, "us-lax");
+  assert.equal(nextLocation(locs, 0, new Set(["us-nyc", "us-lax", "us-mia"])), null);
+  assert.deepEqual(nextLocation(locs, 0, new Set()).location.id, "us-nyc");
+});
+
 test("buildOpenVpnCommand: args shape, credentials never in the output", () => {
   const cmd = buildOpenVpnCommand({ bin: "openvpn", ovpnFile: "C:\\vpn\\us-nyc.ovpn", credsFile: "C:\\Temp\\creds.txt" });
   assert.equal(cmd.bin, "openvpn");

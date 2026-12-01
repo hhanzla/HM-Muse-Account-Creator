@@ -30,6 +30,12 @@ const {
   changeEmail,
   findEmailInput,
   findCodeInput,
+  findProfileForm,
+  fillProfileForm,
+  randomProfile,
+  FIRST_NAMES,
+  LAST_NAMES,
+  MONTH_NAMES,
   submitFormForInput,
   waitForCodeInput,
   launchOptions,
@@ -43,11 +49,14 @@ const { pickLatestOtp } = require("../lib/otp");
 // ---------- tiny fake DOM ----------
 
 class FakeEl {
-  constructor({ tag = "div", attrs = {}, text = "", onClick = null, onEnter = null } = {}) {
+  constructor({ tag = "div", attrs = {}, text = "", options = [], onClick = null, onEnter = null } = {}) {
     this.tag = String(tag).toLowerCase();
     this.attrs = { ...attrs };
     this.text = text;
     this.value = attrs.value || "";
+    // <select> options (allowed values) + the chosen one.
+    this.options = [...options];
+    this.selectedValue = "";
     this.children = [];
     this.parent = null;
     this.onClick = onClick;
@@ -80,6 +89,17 @@ class FakeEl {
   }
   fill(v) {
     this.value = v;
+  }
+  // Playwright's selectOption matches by value or label; the fake
+  // only knows the option values it was built with, and throws when
+  // the value is not among them — like the real one.
+  selectOption(v) {
+    const val = typeof v === "string" ? v : (v && (v.value ?? v.label)) || "";
+    if (this.options.length && !this.options.includes(val)) {
+      throw new Error("No option with value or label: " + val);
+    }
+    this.selectedValue = val;
+    this.value = val;
   }
   press(key) {
     if (key === "Enter") {
@@ -179,6 +199,9 @@ class FakeLocator {
   async fill(v) {
     if (this._els[0]) this._els[0].fill(v);
   }
+  async selectOption(v) {
+    if (this._els[0]) this._els[0].selectOption(v);
+  }
   async press(key) {
     if (this._els[0]) this._els[0].press(key);
   }
@@ -216,6 +239,11 @@ class FakePage {
   }
   async goto(url) {
     this._url = url;
+  }
+  // Tests may set page._onReload to swap the page state (the VPN
+  // bypass reloads after connecting).
+  async reload() {
+    if (this._onReload) await this._onReload();
   }
   async title() {
     return "";
@@ -813,4 +841,223 @@ test("createAccount in headed mode: on failure the browser is left for inspectio
 
 test("HEADED_LEAVE_OPEN_TIMEOUT_MS is 5 minutes", () => {
   assert.equal(HEADED_LEAVE_OPEN_TIMEOUT_MS, 5 * 60 * 1000);
+});
+
+// ---------- profile form (first name, last name, date of birth) ----------
+// (2026-12-01, Hanzla from his own manual signup: after the code,
+// muse.ai asks for first name, last name and date-of-birth dropdowns
+// BEFORE the waitlist — the script used to have no handling for it.)
+
+const PROFILE_TEXT = "Tell us about yourself First name Last name Date of birth Continue";
+const WAITLIST_TEXT = "You're on the waitlist. We'll let you know when you can join.";
+const CHAT_TEXT = "Ask Muse anything — new chat";
+
+function ageOf(dob, nowMs = Date.now()) {
+  const n = new Date(nowMs);
+  let age = n.getFullYear() - dob.year;
+  if (n.getMonth() + 1 < dob.month || (n.getMonth() + 1 === dob.month && n.getDate() < dob.day)) age--;
+  return age;
+}
+
+function profileFormEl({ dobKind = "selects", monthOptions = null } = {}) {
+  const form = new FakeEl({ tag: "form" });
+  const first = form.append(
+    new FakeEl({ tag: "input", attrs: { name: "firstName", placeholder: "First name", autocomplete: "given-name" } })
+  );
+  const last = form.append(
+    new FakeEl({ tag: "input", attrs: { name: "lastName", placeholder: "Last name", autocomplete: "family-name" } })
+  );
+  let month, day, year;
+  if (dobKind === "selects") {
+    const years = [];
+    for (let y = 1960; y <= 2008; y++) years.push(String(y));
+    month = form.append(
+      new FakeEl({
+        tag: "select",
+        attrs: { name: "birthMonth" },
+        options: monthOptions || ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"],
+      })
+    );
+    day = form.append(
+      new FakeEl({
+        tag: "select",
+        attrs: { name: "birthDay" },
+        options: Array.from({ length: 31 }, (_, i) => String(i + 1)),
+      })
+    );
+    year = form.append(new FakeEl({ tag: "select", attrs: { name: "birthYear" }, options: years }));
+  } else {
+    month = form.append(new FakeEl({ tag: "input", attrs: { name: "birthMonth", placeholder: "Month" } }));
+    day = form.append(new FakeEl({ tag: "input", attrs: { name: "birthDay", placeholder: "Day" } }));
+    year = form.append(new FakeEl({ tag: "input", attrs: { name: "birthYear", placeholder: "Year" } }));
+  }
+  const cont = form.append(new FakeEl({ tag: "button", attrs: { type: "submit" }, text: "Continue" }));
+  return { form, first, last, month, day, year, cont };
+}
+
+test("randomProfile: the date of birth is always 18–45 years old", () => {
+  const nowMs = new Date(2026, 11, 1, 12).getTime(); // local noon, 1 Dec 2026
+  for (const r of [0, 0.1, 0.25, 0.5, 0.75, 0.9, 0.999]) {
+    const p = randomProfile({ rng: () => r, nowMs });
+    assert.ok(FIRST_NAMES.includes(p.firstName), "first name from the list");
+    assert.ok(LAST_NAMES.includes(p.lastName), "last name from the list");
+    const age = ageOf(p.dob, nowMs);
+    assert.ok(age >= 18 && age <= 45, "age " + age + " for rng " + r + " (dob " + JSON.stringify(p.dob) + ")");
+  }
+});
+
+test("randomProfile: deterministic with a fixed rng", () => {
+  const nowMs = new Date(2026, 11, 1, 12).getTime();
+  const p = randomProfile({ rng: () => 0, nowMs });
+  assert.equal(p.firstName, FIRST_NAMES[0]);
+  assert.equal(p.lastName, LAST_NAMES[0]);
+  assert.deepEqual(p.dob, { day: 1, month: 12, year: 1981 });
+});
+
+test("findProfileForm: returns null when the form is not there", async () => {
+  const { page } = loginPage();
+  assert.equal(await findProfileForm(page), null);
+});
+
+test("fillProfileForm: fills names + DOB dropdowns and submits the form's Continue", async () => {
+  const root = new FakeEl({ tag: "div" });
+  const headerLogin = root.append(new FakeEl({ tag: "button", text: "Log in" }));
+  const prof = profileFormEl();
+  root.append(prof.form);
+  const page = new FakePage(root, { url: "https://muse.ai/", bodyText: PROFILE_TEXT });
+  const got = await fillProfileForm({ page, onLog: () => {}, isStopped: () => false });
+  assert.ok(FIRST_NAMES.includes(got.firstName));
+  assert.ok(LAST_NAMES.includes(got.lastName));
+  assert.equal(prof.first.value, got.firstName);
+  assert.equal(prof.last.value, got.lastName);
+  assert.equal(prof.month.selectedValue, String(got.dob.month));
+  assert.equal(prof.day.selectedValue, String(got.dob.day));
+  assert.equal(prof.year.selectedValue, String(got.dob.year));
+  assert.equal(prof.cont.clicked, 1, "the form's Continue was submitted");
+  assert.equal(headerLogin.clicked, 0, "the header Log in button is never a submit");
+  const age = ageOf(got.dob);
+  assert.ok(age >= 18 && age <= 45, "filled DOB is 18–45 (age " + age + ")");
+});
+
+test("fillProfileForm: a month dropdown with month-name options falls back to the name", async () => {
+  const root = new FakeEl({ tag: "div" });
+  const prof = profileFormEl({ monthOptions: [...MONTH_NAMES] });
+  root.append(prof.form);
+  const page = new FakePage(root, { url: "https://muse.ai/", bodyText: PROFILE_TEXT });
+  const got = await fillProfileForm({ page, onLog: () => {}, isStopped: () => false });
+  assert.equal(prof.month.selectedValue, MONTH_NAMES[got.dob.month - 1]);
+  assert.equal(prof.cont.clicked, 1);
+});
+
+test("fillProfileForm: text-input DOB fallback fills month/day/year inputs", async () => {
+  const root = new FakeEl({ tag: "div" });
+  const prof = profileFormEl({ dobKind: "inputs" });
+  root.append(prof.form);
+  const page = new FakePage(root, { url: "https://muse.ai/", bodyText: PROFILE_TEXT });
+  const got = await fillProfileForm({ page, onLog: () => {}, isStopped: () => false });
+  assert.equal(prof.month.value, String(got.dob.month));
+  assert.equal(prof.day.value, String(got.dob.day));
+  assert.equal(prof.year.value, String(got.dob.year));
+  assert.equal(prof.cont.clicked, 1);
+});
+
+// Full signup flow with the profile step: login → code → profile →
+// waitlist → VPN bypass (reload → chat) → email change skipped (no
+// Settings button on the fake page).
+function signupFlowWithProfile({ profileStuck = false } = {}) {
+  const { page, root, form, cont } = loginPage();
+  let sentAt = null;
+  const code = codeEl();
+  const verify = new FakeEl({ tag: "button", attrs: { type: "submit" }, text: "Verify" });
+  const prof = profileFormEl();
+  cont.onClick = () => {
+    sentAt = Date.now();
+    setTimeout(() => form.replaceChildren(code, verify), 50);
+  };
+  verify.onClick = () => {
+    // Code accepted → the profile form appears (before the waitlist).
+    root.replaceChildren(prof.form);
+    page.setState("https://muse.ai/", PROFILE_TEXT);
+  };
+  if (!profileStuck) {
+    prof.cont.onClick = () => {
+      root.replaceChildren();
+      page.setState("https://muse.ai/", WAITLIST_TEXT);
+    };
+  }
+  return { page, root, prof, sentAt: () => sentAt };
+}
+
+test("createAccount: profile form after the code is filled, then the waitlist branch runs", async () => {
+  const { page, prof, sentAt } = signupFlowWithProfile();
+  let vpnConnects = 0;
+  const vpn = {
+    disconnect: async () => {},
+    connect: async () => {
+      vpnConnects++;
+    },
+  };
+  // The VPN reload lands on the chat.
+  page._onReload = async () => {
+    page.setState("https://muse.ai/", CHAT_TEXT);
+  };
+  const provider = recordingProvider([], () => ({
+    code: "399912",
+    dateMs: sentAt() + 50,
+    from: "notification@email.meta.com",
+    subject: "Use code 399912 to log in",
+  }));
+  const restore = stubPlaywright(page);
+  try {
+    const row = await createAccount({
+      ...SIGNUP_OPTS,
+      vpn,
+      vpnLocations: [{ id: "us-nyc", label: "US NYC" }],
+      otpProvider: provider,
+    });
+    // Profile was filled with a random 18+ identity…
+    assert.ok(FIRST_NAMES.includes(prof.first.value), "first name filled from the list");
+    assert.ok(LAST_NAMES.includes(prof.last.value), "last name filled from the list");
+    assert.ok(prof.month.selectedValue, "month picked");
+    assert.ok(prof.day.selectedValue, "day picked");
+    assert.ok(prof.year.selectedValue, "year picked");
+    assert.equal(prof.cont.clicked, 1, "profile submitted once");
+    // …and the flow continued past the waitlist (VPN bypass ran)…
+    assert.equal(vpnConnects, 1, "one VPN location tried");
+    assert.ok(row.accessedAt, "chat reached after the bypass");
+    assert.ok(row.createdAt, "createdAt recorded — the code was accepted");
+    // …then the email change is skipped (no Settings button here).
+    assert.equal(row.status, "created_needs_email_change");
+  } finally {
+    restore();
+  }
+});
+
+test("createAccount: a profile form that does not advance fails with the profile error", async () => {
+  const { page, sentAt } = signupFlowWithProfile({ profileStuck: true });
+  const provider = recordingProvider([], () => ({
+    code: "399912",
+    dateMs: sentAt() + 50,
+    from: "notification@email.meta.com",
+    subject: "Use code 399912 to log in",
+  }));
+  const restore = stubPlaywright(page);
+  try {
+    await assert.rejects(
+      () =>
+        createAccount({
+          ...SIGNUP_OPTS,
+          vpn: { disconnect: async () => {}, connect: async () => {} },
+          vpnLocations: [{ id: "us-nyc", label: "US NYC" }],
+          otpProvider: provider,
+        }),
+      (err) => {
+        assert.match(err.message, /Profile step did not advance/);
+        assert.match(err.message, /firstName/, "inventory shows the profile fields");
+        return true;
+      }
+    );
+  } finally {
+    restore();
+  }
 });
