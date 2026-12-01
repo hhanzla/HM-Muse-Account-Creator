@@ -41,7 +41,9 @@ const {
   waitForKnownState,
   waitForDisclosureAdvance,
   waitForExistingAccountAdvance,
-  openSettings,
+  waitForPageLoaded,
+  waitForContinueReady,
+  waitForStableEmailInput,
   launchOptions,
   isHeadedEnv,
   waitForBrowserClosed,
@@ -67,6 +69,13 @@ class FakeEl {
     this.onEnter = onEnter;
     this.clicked = 0;
     this.enterPressed = 0;
+    // Visibility / enabled state for the Continue-button load
+    // signal: a real button is visible + enabled once the page has
+    // fully loaded; a test greys it out with enabled = false (or
+    // visible = false) and flips it later to simulate the load
+    // completing.
+    this.visible = true;
+    this.enabled = true;
   }
   get tagName() {
     return this.tag.toUpperCase();
@@ -183,6 +192,15 @@ class FakeLocator {
     this._els = els;
   }
   async count() {
+    // Tests can set page._closedErrorCalls = N to make the next N
+    // count() calls throw the raw Playwright error a probe hits on
+    // a page that is mid-navigation ("Target page, context or
+    // browser has been closed") — the page itself stays alive, so
+    // the flow must ride it out, not surface the raw error.
+    if (this._page && this._page._closedErrorCalls > 0) {
+      this._page._closedErrorCalls--;
+      throw new Error("locator.count: Target page, context or browser has been closed");
+    }
     return this._els.length;
   }
   nth(i) {
@@ -199,6 +217,16 @@ class FakeLocator {
   }
   async click() {
     if (this._els[0]) this._els[0].click();
+  }
+  // The Continue-button load signal: visible + enabled once the
+  // page has fully loaded; a test greys the button out with
+  // el.enabled = false (or el.visible = false). No element at all
+  // is not visible / not enabled, like the real locator.
+  async isVisible() {
+    return this._els[0] ? this._els[0].visible !== false : false;
+  }
+  async isEnabled() {
+    return this._els[0] ? this._els[0].enabled !== false : false;
   }
   async fill(v) {
     if (this._els[0]) this._els[0].fill(v);
@@ -233,6 +261,9 @@ class FakePage {
   }
   url() {
     return this._url;
+  }
+  isClosed() {
+    return Boolean(this._closed);
   }
   async waitForLoadState(state) {
     this.waitedStates.push(state);
@@ -495,6 +526,76 @@ test("waitForCodeInput: when the re-click does not advance the form, Enter is st
   assert.equal(email.enterPressed, 1, "Enter pressed exactly once");
 });
 
+test("waitForCodeInput: a page still loading (locator throws 'closed' mid-navigation) recovers and finds the code input", async () => {
+  const { page, form, email, cont } = loginPage();
+  const code = codeEl();
+  cont.onClick = () => {
+    setTimeout(() => form.replaceChildren(code), 10);
+  };
+  const emailInput = await findEmailInput(page);
+  const clicked = await submitFormForInput(page, emailInput, SUBMIT_RE);
+  assert.equal(clicked, "Continue");
+  // The submit's navigation is still in flight on a slow net: the
+  // first probes die with the raw "closed" error, then the page
+  // lands and the input is there.
+  page._closedErrorCalls = 2;
+  const found = await waitForCodeInput(page, emailInput, {
+    submittedLabel: clicked,
+    timeoutMs: 5000,
+    retryAfterMs: 4000,
+    pollMs: 10,
+    loadTimeoutMs: 1000,
+  });
+  assert.equal(found.kind, "single");
+});
+
+test("waitForCodeInput: a genuinely closed page fails with a clear message, not the raw locator error", async () => {
+  const { page } = loginPage();
+  const emailInput = await findEmailInput(page);
+  // The browser/page is really gone: every probe throws, and the
+  // page reports itself closed.
+  page._closed = true;
+  page._closedErrorCalls = 10;
+  await assert.rejects(
+    () =>
+      waitForCodeInput(page, emailInput, {
+        submittedLabel: "Continue",
+        timeoutMs: 5000,
+        retryAfterMs: 4000,
+        pollMs: 10,
+        loadTimeoutMs: 1000,
+      }),
+    (err) => {
+      assert.match(err.message, /page closed/i);
+      assert.doesNotMatch(err.message, /locator\.count/);
+      return true;
+    }
+  );
+});
+
+// ---------- load wait + stable email input ----------
+
+test("waitForPageLoaded: a loaded page returns at once after the load + settle states", async () => {
+  const { page } = loginPage();
+  const started = Date.now();
+  await waitForPageLoaded(page, { loadTimeoutMs: 1000, settleTimeoutMs: 1000, extraMs: 0 });
+  assert.ok(Date.now() - started < 500, "no fixed sleep on a loaded page");
+  assert.deepEqual(page.waitedStates, ["load", "networkidle"]);
+});
+
+test("waitForStableEmailInput: returns an input that is still there a moment later", async () => {
+  const { page } = loginPage();
+  const found = await waitForStableEmailInput(page, { timeoutMs: 500, stableMs: 10 });
+  assert.ok(found, "stable input returned");
+});
+
+test("waitForStableEmailInput: an input that vanishes before the second probe is not trusted", async () => {
+  const { page, form } = loginPage();
+  setTimeout(() => form.replaceChildren(), 5);
+  const found = await waitForStableEmailInput(page, { timeoutMs: 300, stableMs: 30 });
+  assert.equal(found, null, "a flashing input is not trusted");
+});
+
 // ---------- OTP cutoff: captured BEFORE the submit ----------
 
 // Stub the `playwright` module createAccount requires lazily, so the
@@ -587,6 +688,10 @@ const SIGNUP_OPTS = {
   vpnLocations: [],
   onLog: () => {},
   isStopped: () => false,
+  // Tests never burn the 60s production Continue cap: a page shape
+  // with no Continue button at all (a Log-in entry button first)
+  // waits at most 2s here, then carries on with the existing guards.
+  continueTimeoutMs: 2000,
 };
 
 test("createAccount: a code sent at submit time is picked (cutoff is before the submit)", async () => {
@@ -618,9 +723,9 @@ test("createAccount: a code sent at submit time is picked (cutoff is before the 
 
 test("createAccount: a full run ends at created on the Gmail", async () => {
   // A full run must end the moment the chat loads, with the account
-  // on the Gmail — and Settings opened once (the post-login step,
-  // Hanzla 1 Dec 2026). The provider records every call, so any
-  // second-inbox fetch would show up too.
+  // on the Gmail — and Settings NEVER opened (the step was cut
+  // 1 Dec 2026: no Settings anywhere in the flow). The provider
+  // records every call, so any second-inbox fetch would show up too.
   const { page, root, form, cont } = loginPage();
   const code = codeEl();
   const verify = new FakeEl({ tag: "button", attrs: { type: "submit" }, text: "Verify" });
@@ -652,7 +757,7 @@ test("createAccount: a full run ends at created on the Gmail", async () => {
     assert.ok(!("domainMail" in row), "no domainMail field — the flow has no domain mail");
     assert.equal(row.gmail, "creator@example.com");
     assert.ok(row.createdAt, "createdAt recorded — the code was accepted");
-    assert.equal(settings.clicked, 1, "Settings was opened once — the post-login step");
+    assert.equal(settings.clicked, 0, "Settings was never clicked — the step was cut, reaching the chat marks the account done");
     assert.ok(calls.length >= 1, "the signup OTP was fetched");
     assert.ok(calls.every((c) => c.inbox === "creator"), "OTP fetched only from the creator inbox");
     assert.ok(
@@ -746,6 +851,124 @@ test("createAccount: an email value that does not stick fails with a clear error
         return true;
       }
     );
+  } finally {
+    restore();
+  }
+});
+
+// ---------- Continue button = the "page fully loaded" signal (Hanzla, 1 Dec 2026) ----------
+// When muse.ai (re)loads, the Continue button is GREYED OUT while
+// the page is loading and becomes VISIBLE once the page has fully,
+// properly reloaded — that visible + enabled Continue button IS the
+// load signal on his slow net, not network idle.
+
+test("waitForContinueReady: a Continue button greyed out at first is waited for until it becomes enabled", async () => {
+  const root = new FakeEl({ tag: "div" });
+  const form = root.append(new FakeEl({ tag: "form" }));
+  form.append(new FakeEl({ tag: "input", attrs: { type: "email", placeholder: "Mobile number or email" } }));
+  const cont = form.append(new FakeEl({ tag: "button", attrs: { type: "submit" }, text: "Continue" }));
+  cont.enabled = false; // greyed out while the page loads
+  const page = new FakePage(root, { url: "https://muse.ai/", bodyText: "Log in" });
+  let enabledAt = 0;
+  setTimeout(() => {
+    cont.enabled = true;
+    enabledAt = Date.now();
+  }, 60);
+  const started = Date.now();
+  const btn = await waitForContinueReady(page, { timeoutMs: 5000, pollMs: 10, isStopped: () => false });
+  assert.ok(btn, "the button is returned once it is visible + enabled");
+  assert.ok(enabledAt > 0, "the button did become enabled");
+  assert.ok(Date.now() - started >= 50, "the wait held while the button was greyed out");
+});
+
+test("waitForContinueReady: a Continue button that never appears returns null after the timeout", async () => {
+  // A page shape with no Continue button yet (a Log-in entry button
+  // first) must NOT fail — the caller carries on with the existing
+  // guards instead.
+  const root = new FakeEl({ tag: "div" });
+  root.append(new FakeEl({ tag: "button", text: "Log in" }));
+  const page = new FakePage(root, { url: "https://muse.ai/", bodyText: "Log in" });
+  const started = Date.now();
+  const btn = await waitForContinueReady(page, { timeoutMs: 100, pollMs: 10, isStopped: () => false });
+  assert.equal(btn, null, "no Continue button — the caller carries on with the existing guards");
+  assert.ok(Date.now() - started >= 90, "waited the full timeout, not failed at once");
+});
+
+test("waitForContinueReady: a Continue button already visible + enabled returns at once", async () => {
+  const { page } = loginPage();
+  const started = Date.now();
+  const btn = await waitForContinueReady(page, { timeoutMs: 5000, pollMs: 10, isStopped: () => false });
+  assert.ok(btn, "the button is returned");
+  assert.ok(Date.now() - started < 500, "the fast path is not slowed — no fixed sleep");
+});
+
+test("createAccount: a page still loading at open time is held before the submit until it loads", async () => {
+  // Slow net (Hanzla, 1 Dec 2026): the log printed "Loaded: ..."
+  // while the page was still loading, so the submit landed on a
+  // half-loaded page and the first probe after it died with
+  // "Target page, context or browser has been closed". The form
+  // only renders once the load event arrives here — and the
+  // Continue button is GREYED OUT (disabled) until the page has
+  // fully, properly reloaded, which is the load signal: the Gmail
+  // must only be entered once the button is visible + enabled.
+  const root = new FakeEl({ tag: "div" });
+  const form = root.append(new FakeEl({ tag: "form" }));
+  const page = new FakePage(root, { url: "https://muse.ai/", bodyText: "Log in Muse, AI that gets…" });
+  let loaded = false;
+  let loadResolvedAt = 0;
+  let enabledAt = 0;
+  let fillAt = 0;
+  page.waitForLoadState = async (state) => {
+    page.waitedStates.push(state);
+    if (state === "load" && !loaded) {
+      loaded = true;
+      await new Promise((r) => setTimeout(r, 60));
+      const email = form.append(
+        new FakeEl({ tag: "input", attrs: { type: "email", placeholder: "Mobile number or email" } })
+      );
+      const origFill = email.fill.bind(email);
+      email.fill = (v) => {
+        fillAt = Date.now();
+        return origFill(v);
+      };
+      const code = codeEl();
+      const verify = new FakeEl({ tag: "button", attrs: { type: "submit" }, text: "Verify" });
+      const cont = form.append(new FakeEl({ tag: "button", attrs: { type: "submit" }, text: "Continue" }));
+      // Greyed out while the page loads; becomes enabled only once
+      // the page has fully, properly reloaded (Hanzla's signal).
+      // The flip is 1200ms after the load event — after the load
+      // wait's own 1s sleep — so the Continue wait, not the load
+      // wait, is what holds the flow here.
+      cont.enabled = false;
+      setTimeout(() => {
+        cont.enabled = true;
+        enabledAt = Date.now();
+      }, 1200);
+      cont.onClick = () => {
+        setTimeout(() => form.replaceChildren(code, verify), 10);
+      };
+      verify.onClick = () => {
+        form.replaceChildren();
+        landOnChat(page, root);
+      };
+      loadResolvedAt = Date.now();
+    }
+  };
+  const provider = recordingProvider([], () => ({
+    code: "399912",
+    dateMs: Date.now(),
+    from: "notification@email.meta.com",
+    subject: "Use code 399912 to log in",
+  }));
+  const logs = [];
+  const restore = stubPlaywright(page);
+  try {
+    const row = await createAccount({ ...SIGNUP_OPTS, onLog: (m) => logs.push(m), otpProvider: provider, stableMs: 10, stableTimeoutMs: 5000 });
+    assert.equal(row.status, "created");
+    assert.ok(page.waitedStates.includes("load"), "the load event was waited for before touching the form");
+    assert.ok(fillAt >= loadResolvedAt, "the Gmail was only entered after the page finished loading");
+    assert.ok(enabledAt > 0 && fillAt >= enabledAt, "the Gmail was only entered after the Continue button became visible + enabled");
+    assert.ok(logs.some((m) => /Continue button is visible/.test(m)), "the Continue-ready wait ran and saw the button become visible + enabled");
   } finally {
     restore();
   }
@@ -917,9 +1140,9 @@ const EXISTING_ACCOUNT_TEXT = [
   "Create new account",
 ].join("\n");
 // Land on the chat AND put the chat's Settings control in the DOM:
-// every fake chat has one (the live chat does), and openSettings
-// clicks it with force because the button does not show in the
-// script's Playwright window (Hanzla, 1 Dec 2026).
+// every fake chat has one (the live chat does). Nothing clicks it
+// anymore — the Settings step was cut 1 Dec 2026 — but the control
+// stays in the DOM because the live chat carries it.
 function landOnChat(page, root) {
   const settings = new FakeEl({ tag: "button", text: "Settings" });
   settings.onClick = () => {
@@ -951,8 +1174,8 @@ const ACTIVATION_TEXT = [
   "Dec 2,",
 ].join("\n");
 // Same shape as landOnChat: the live activation view carries the
-// chat's Settings button in the DOM, and openSettings force-clicks
-// it (it does not show in the script's Playwright window).
+// chat's Settings button in the DOM. Nothing clicks it anymore —
+// the Settings step was cut 1 Dec 2026.
 function landOnActivation(page, root) {
   const settings = new FakeEl({ tag: "button", text: "Settings" });
   settings.onClick = () => {
@@ -1667,11 +1890,12 @@ test("createAccount: an existing-account screen after the code clicks Continue, 
     assert.ok(!logs.some((m) => /Profile form is showing/.test(m)), "no profile form was filled — none appears on a retry");
     assert.equal(vpnConnects, 1, "the flow continued to the waitlist bypass");
     assert.ok(row.accessedAt, "chat reached after the bypass");
-    // The retry reaches alive and opens Settings right after — with
-    // NO disclosure anywhere in between (Hanzla, 1 Dec 2026: on an
-    // already-created account there is no disclosure).
-    assert.equal(settings.clicked, 1, "Settings was opened once on the retry path");
-    assert.ok(logs.some((m) => /Settings khul gayi/.test(m)), "Settings verified open before the account was marked done");
+    // The retry reaches alive and marks the account done straight
+    // away — with NO disclosure anywhere in between (Hanzla, 1 Dec
+    // 2026: on an already-created account there is no disclosure)
+    // and NO Settings step (cut 1 Dec 2026).
+    assert.equal(settings.clicked, 0, "Settings was never clicked on the retry path — the step was cut");
+    assert.ok(!logs.some((m) => /Settings khul gayi/.test(m)), "no Settings opened before the account was marked done");
     assert.ok(!logs.some((m) => /Disclosure/i.test(m)), "no disclosure on the retry path");
     assert.equal(row.status, "created");
   } finally {
@@ -1679,14 +1903,15 @@ test("createAccount: an existing-account screen after the code clicks Continue, 
   }
 });
 
-test("createAccount: after the code, the activation (name-choice) view is the logged-in chat — Settings opens, no 30s unknown poll", async () => {
+test("createAccount: after the code, the activation (name-choice) view is the logged-in chat — marked done at once, Settings never opened, no 30s unknown poll", async () => {
   // The live 20:46 run (Hanzla, 1 Dec 2026): after the code the
   // page went straight to the activation view — no
   // existing-account screen, no profile form — and the old
   // classifier called it unknown, so the post-code poll burned the
   // full 30s and FAILED while the chat was right there. The view
-  // must be recognized as alive at once, and the flow must go to
-  // the Settings step — never to the VPN bypass.
+  // must be recognized as alive at once, and the flow must mark the
+  // account done straight away — never to the VPN bypass, and never
+  // to Settings (cut 1 Dec 2026).
   const { page, root, sentAt } = signupFlowDirectActivation();
   const logs = [];
   const vpn = {
@@ -1712,7 +1937,7 @@ test("createAccount: after the code, the activation (name-choice) view is the lo
     });
     assert.ok(!logs.some((m) => /After signup: unknown — waiting/.test(m)), "no 30s unknown poll — the activation view is recognized at once");
     assert.ok(logs.some((m) => /After signup: alive/.test(m)), "the activation view classified as alive");
-    assert.ok(logs.some((m) => /Settings khul gayi/.test(m)), "Settings verified open before the account was marked done");
+    assert.ok(!logs.some((m) => /Settings khul gayi/.test(m)), "Settings never opened — the step was cut");
     assert.ok(row.accessedAt, "chat reached");
     assert.equal(row.status, "created");
   } finally {
@@ -2131,7 +2356,7 @@ test("createAccount: a disclosure that shows 'Continuing…' for a while still a
   // registered ("Continuing…") but the navigation took ~150ms and
   // the old single check failed ~1s after the click. The settle
   // poll must wait it out — never re-click — and the run must end
-  // created with Settings opened.
+  // created, with Settings never opened (step cut 1 Dec 2026).
   const { page, root, sentAt } = signupFlowWithProfile();
   const logs = [];
   let vpnConnects = 0;
@@ -2178,77 +2403,14 @@ test("createAccount: a disclosure that shows 'Continuing…' for a while still a
       "the poll waited while Continuing… instead of failing: " + JSON.stringify(logs)
     );
     assert.equal(vpnConnects, 1, "one VPN location tried");
-    assert.ok(logs.some((m) => /Settings khul gayi/.test(m)), "Settings opened after the chat loaded");
+    assert.ok(!logs.some((m) => /Settings khul gayi/.test(m)), "Settings never opened after the chat loaded — the step was cut");
     assert.equal(row.status, "created");
   } finally {
     restore();
   }
 });
 
-// ---------- open Settings after login (Hanzla, 1 Dec 2026) ----------
-// "agr account login hojae to settings open krwao" — once the account
-// is logged in, open Settings. No settings URL exists anywhere, so
-// the step clicks the /settings/i control in the DOM with force
-// (the button does not show in the script's Playwright window) and
-// verifies the Settings view (General/Usage tabs) actually opened.
-
-test("openSettings: clicks the Settings control and verifies the Settings view", async () => {
-  const root = new FakeEl({ tag: "div" });
-  const settings = root.append(new FakeEl({ tag: "button", text: "Settings" }));
-  const page = new FakePage(root, { url: "https://muse.ai/", bodyText: CHAT_TEXT });
-  settings.onClick = () => {
-    page.setState("https://muse.ai/", SETTINGS_TEXT);
-  };
-  const logs = [];
-  const snap = await openSettings({
-    page,
-    onLog: (m) => logs.push(m),
-    isStopped: () => false,
-    intervalMs: 10,
-    windowMs: 1000,
-  });
-  assert.equal(settings.clicked, 1, "the Settings control was clicked once");
-  assert.ok(snap.text.includes("General"), "the returned snapshot is the Settings view");
-  assert.ok(logs.some((m) => /Settings khul gayi/.test(m)), "opening verified in the log");
-});
-
-test("openSettings: no Settings control fails fast with the inventory", async () => {
-  const root = new FakeEl({ tag: "div" });
-  root.append(new FakeEl({ tag: "button", text: "New chat" }));
-  const page = new FakePage(root, { url: "https://muse.ai/", bodyText: CHAT_TEXT });
-  await assert.rejects(
-    () => openSettings({ page, onLog: () => {}, isStopped: () => false, intervalMs: 10, windowMs: 1000 }),
-    (err) => {
-      assert.match(err.message, /Settings did not open after login: no Settings control found/);
-      assert.match(err.message, /New chat/, "error carries the inventory — the real controls can be read from it");
-      return true;
-    }
-  );
-});
-
-test("openSettings: a Settings view that never appears fails only after the window", async () => {
-  const root = new FakeEl({ tag: "div" });
-  const settings = root.append(new FakeEl({ tag: "button", text: "Settings" }));
-  const page = new FakePage(root, { url: "https://muse.ai/", bodyText: CHAT_TEXT });
-  // No onClick: the click lands but the view never opens.
-  const logs = [];
-  const started = Date.now();
-  await assert.rejects(
-    () => openSettings({ page, onLog: (m) => logs.push(m), isStopped: () => false, intervalMs: 10, windowMs: 500 }),
-    (err) => {
-      assert.match(err.message, /Settings did not open after login: clicked 'Settings' but the Settings view did not appear within/);
-      return true;
-    }
-  );
-  assert.ok(Date.now() - started >= 400, "failed only after the window, not on the first snapshot");
-  assert.equal(settings.clicked, 1, "clicked exactly once — no re-click loop");
-  assert.ok(
-    logs.some((m) => /Settings view not showing yet — waiting…/.test(m)),
-    "the poll waited instead of failing at once: " + JSON.stringify(logs)
-  );
-});
-
-test("createAccount: reaching the chat opens Settings and verifies it before marking the account done", async () => {
+test("createAccount: reaching the chat marks the account done straight away — Settings never opened", async () => {
   const { page, settings, sentAt } = signupFlow();
   const logs = [];
   const provider = recordingProvider([], () => ({
@@ -2266,14 +2428,14 @@ test("createAccount: reaching the chat opens Settings and verifies it before mar
     });
     assert.equal(row.status, "created");
     assert.ok(settings(), "the chat carried a Settings control");
-    assert.equal(settings().clicked, 1, "Settings was opened once on reaching the chat");
-    assert.ok(logs.some((m) => /Settings khul gayi/.test(m)), "Settings verified open before the account was marked done");
+    assert.equal(settings().clicked, 0, "Settings was never clicked — the step was cut 1 Dec 2026");
+    assert.ok(!logs.some((m) => /Settings khul gayi/.test(m)), "no Settings opened before the account was marked done");
   } finally {
     restore();
   }
 });
 
-test("createAccount: a run that never reaches alive never opens Settings", async () => {
+test("createAccount: a run that never reaches alive fails — Settings is never touched", async () => {
   const { page, settings } = signupFlow();
   const logs = [];
   const staleMs = Date.now() - 10 * 60 * 1000; // a previous account's code, 10 min ago
@@ -2304,10 +2466,11 @@ test("createAccount: a run that never reaches alive never opens Settings", async
   }
 });
 
-test("createAccount: a chat with no Settings control fails with the Settings error instead of marking the account done", async () => {
-  // The account itself is created and logged in — but Settings is
-  // the dictated next step, so the run must fail loudly (with the
-  // inventory) instead of marking it done and moving on.
+test("createAccount: a chat with no Settings control still marks the account done", async () => {
+  // The account itself is created and logged in — and with the
+  // Settings step cut (1 Dec 2026) a missing Settings control is
+  // no longer an error at all: the run marks the account done and
+  // moves on.
   const { page, form, cont } = loginPage();
   const code = codeEl();
   const verify = new FakeEl({ tag: "button", attrs: { type: "submit" }, text: "Verify" });
@@ -2329,14 +2492,9 @@ test("createAccount: a chat with no Settings control fails with the Settings err
   }));
   const restore = stubPlaywright(page);
   try {
-    await assert.rejects(
-      () => createAccount({ ...SIGNUP_OPTS, otpProvider: provider }),
-      (err) => {
-        assert.match(err.message, /Settings did not open after login: no Settings control found/);
-        assert.match(err.message, /Buttons:/, "error carries the inventory");
-        return true;
-      }
-    );
+    const row = await createAccount({ ...SIGNUP_OPTS, otpProvider: provider });
+    assert.equal(row.status, "created", "a missing Settings control no longer fails the run");
+    assert.ok(row.accessedAt, "chat reached");
   } finally {
     restore();
   }
