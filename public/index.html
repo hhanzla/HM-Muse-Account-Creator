@@ -80,13 +80,18 @@
     <p class="note">Only the countries where Muse is available. Uncheck a country to skip it for this run. A country with no .ovpn files cannot be picked.</p>
     <label for="mails">Domain mails to use (one per line)</label>
     <textarea id="mails" placeholder="muse8upmd@myyportfolio.cyou&#10;muse9raxr@sideproject.cyou"></textarea>
+    <div class="row">
+      <div><label for="gap-min">Gap after each account — min (seconds)</label><input type="number" id="gap-min" min="0" max="3600" step="1" value="0"></div>
+      <div><label for="gap-max">Gap after each account — max (seconds)</label><input type="number" id="gap-max" min="0" max="3600" step="1" value="0"></div>
+    </div>
+    <p class="note">0 = no gap — accounts are created back to back. Set a range (e.g. 120–300) to wait a random 2–5 minutes between accounts instead.</p>
     <div class="btnrow">
       <button id="fill-next">Fill next unused</button>
       <button class="primary" id="start">Start</button>
       <button class="danger" id="stop" disabled>Stop</button>
     </div>
     <div class="err" id="form-err"></div>
-    <p class="note">Gaps of 2–5 minutes run between accounts automatically. The VPN stays on the US location that works. Stop ends the run after the current step — the browser closes and the VPN drops.</p>
+    <p class="note">The gap above runs between accounts. The VPN stays on the US location that works. Stop ends the run after the current step — the browser closes and the VPN drops.</p>
   </div>
 
   <div class="panel">
@@ -188,9 +193,11 @@ $("start").addEventListener("click", async () => {
   formErr.textContent = "";
   const mails = $("mails").value.split("\n").map((m) => m.trim()).filter(Boolean);
   const countries = [...document.querySelectorAll("#countries input[type=checkbox]:checked")].map((c) => c.value);
+  const gapMinSec = Math.max(0, parseInt($("gap-min").value || "0", 10) || 0);
+  const gapMaxSec = Math.max(0, parseInt($("gap-max").value || "0", 10) || 0);
   const r = await fetch("/api/start", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ gmail: $("gmail").value.trim(), mails, countries }),
+    body: JSON.stringify({ gmail: $("gmail").value.trim(), mails, countries, gapMinSec, gapMaxSec }),
   });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) formErr.textContent = d.error || "Could not start.";
