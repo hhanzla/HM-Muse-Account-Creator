@@ -5,7 +5,10 @@ One Gmail, switched to a domain mail each time — the same two steps
 Hanzla does by hand:
 
 1. **Create with a Gmail** — Muse accounts can ONLY be created with
-   Gmail. VPN OFF → muse.ai → Gmail → OTP → the waitlist page appears.
+   Gmail. VPN OFF → muse.ai → Gmail → OTP → a profile form asks for
+   first name, last name and date of birth (filled with a random 18+
+   identity — the accounts are sold on, no real identity is used) →
+   the waitlist page appears.
 2. **Beat the waitlist with Surfshark** — VPN ON (a server in one
    of the countries where Muse is available — US first, then Canada,
    Japan, Singapore, Mexico, Australia, UK) → reload → the waitlist
