@@ -929,6 +929,39 @@ function landOnChat(page, root) {
   page.setState("https://muse.ai/", CHAT_TEXT);
   return settings;
 }
+// The real activation view from Hanzla's 20:46 run failure log
+// (1 Dec 2026): the name-choice screen inside the logged-in chat —
+// "What would you like to call me?" (Archer / Pip / Muse) — with
+// the "Chats" sidebar, "Connected", and the Settings button.
+const ACTIVATION_TEXT = [
+  "Chats",
+  "Open chat and side chats",
+  "Invite",
+  "Muse",
+  "8:05 PM",
+  "Hey Omar, I'm your personal agent, not just a regular assistant. I can help take things off your plate.",
+  "What would you like to call me? You can always change this later.",
+  "Archer",
+  "Pip",
+  "Muse",
+  "Muse",
+  "Connected",
+  "2 scheduled tasks",
+  "Agentic feature tour",
+  "Dec 2,",
+].join("\n");
+// Same shape as landOnChat: the live activation view carries the
+// chat's Settings button in the DOM, and openSettings force-clicks
+// it (it does not show in the script's Playwright window).
+function landOnActivation(page, root) {
+  const settings = new FakeEl({ tag: "button", text: "Settings" });
+  settings.onClick = () => {
+    page.setState("https://muse.ai/", SETTINGS_TEXT);
+  };
+  root.append(settings);
+  page.setState("https://muse.ai/", ACTIVATION_TEXT);
+  return settings;
+}
 const DISCLOSURE_TEXT =
   "Get started with Muse Your personal AI agent Hand off tasks, from sorting your inbox to booking a reservation. " +
   "Muse keeps working while you get on with your day. You're in control Your agent can send messages, purchase, and act " +
@@ -1000,6 +1033,28 @@ function signupFlowDirectWaitlist() {
   verify.onClick = () => {
     form.replaceChildren();
     page.setState("https://muse.ai/", WAITLIST_TEXT);
+  };
+  return { page, root, sentAt: () => sentAt };
+}
+
+// Signup where the code lands straight on the activation view —
+// the live 20:46 run (Hanzla, 1 Dec 2026): no existing-account
+// screen this time, just the name-choice chat right after the code.
+// The old classifier called it unknown and the post-code poll
+// burned the full 30s, then FAILED, while the chat (and its
+// Settings button) was right there.
+function signupFlowDirectActivation() {
+  const { page, root, form, cont } = loginPage();
+  let sentAt = null;
+  const code = codeEl();
+  const verify = new FakeEl({ tag: "button", attrs: { type: "submit" }, text: "Verify" });
+  cont.onClick = () => {
+    sentAt = Date.now();
+    setTimeout(() => form.replaceChildren(code, verify), 50);
+  };
+  verify.onClick = () => {
+    form.replaceChildren();
+    landOnActivation(page, root);
   };
   return { page, root, sentAt: () => sentAt };
 }
@@ -1618,6 +1673,47 @@ test("createAccount: an existing-account screen after the code clicks Continue, 
     assert.equal(settings.clicked, 1, "Settings was opened once on the retry path");
     assert.ok(logs.some((m) => /Settings khul gayi/.test(m)), "Settings verified open before the account was marked done");
     assert.ok(!logs.some((m) => /Disclosure/i.test(m)), "no disclosure on the retry path");
+    assert.equal(row.status, "created");
+  } finally {
+    restore();
+  }
+});
+
+test("createAccount: after the code, the activation (name-choice) view is the logged-in chat — Settings opens, no 30s unknown poll", async () => {
+  // The live 20:46 run (Hanzla, 1 Dec 2026): after the code the
+  // page went straight to the activation view — no
+  // existing-account screen, no profile form — and the old
+  // classifier called it unknown, so the post-code poll burned the
+  // full 30s and FAILED while the chat was right there. The view
+  // must be recognized as alive at once, and the flow must go to
+  // the Settings step — never to the VPN bypass.
+  const { page, root, sentAt } = signupFlowDirectActivation();
+  const logs = [];
+  const vpn = {
+    disconnect: async () => {},
+    connect: async () => {
+      throw new Error("VPN must not be needed — the chat is already open");
+    },
+  };
+  const provider = recordingProvider([], () => ({
+    code: "399912",
+    dateMs: sentAt() + 50,
+    from: "notification@email.meta.com",
+    subject: "Use code 399912 to log in",
+  }));
+  const restore = stubPlaywright(page);
+  try {
+    const row = await createAccount({
+      ...SIGNUP_OPTS,
+      onLog: (m) => logs.push(m),
+      vpn,
+      vpnLocations: [{ id: "us-nyc", label: "US NYC" }],
+      otpProvider: provider,
+    });
+    assert.ok(!logs.some((m) => /After signup: unknown — waiting/.test(m)), "no 30s unknown poll — the activation view is recognized at once");
+    assert.ok(logs.some((m) => /After signup: alive/.test(m)), "the activation view classified as alive");
+    assert.ok(logs.some((m) => /Settings khul gayi/.test(m)), "Settings verified open before the account was marked done");
+    assert.ok(row.accessedAt, "chat reached");
     assert.equal(row.status, "created");
   } finally {
     restore();

@@ -34,6 +34,54 @@ test("classifyCreationPage: alive chat", () => {
   assert.equal(r.state, "alive");
 });
 
+test("classifyCreationPage: activation view (name choice) is the logged-in chat", () => {
+  // The live 20:46 run (Hanzla, 1 Dec 2026): after the code on an
+  // already-created account, Muse lands on "What would you like to
+  // call me?" (Archer / Pip / Muse) inside the chat — "Chats"
+  // sidebar, "Connected", the Settings button. The old classifier
+  // called it unknown and the post-code poll burned the full 30s,
+  // then FAILED, while the chat was right there. Text from the
+  // real failure log (page text + button inventory).
+  const text = [
+    "Chats",
+    "Open chat and side chats",
+    "Invite",
+    "Muse",
+    "8:05 PM",
+    "Hey Omar, I'm your personal agent, not just a regular assistant. I can help take things off your plate.",
+    "What would you like to call me? You can always change this later.",
+    "Archer",
+    "Pip",
+    "Muse",
+    "Muse",
+    "Connected",
+    "2 scheduled tasks",
+    "Agentic feature tour",
+    "Dec 2,",
+  ].join("\n");
+  const r = classifyCreationPage({ url: "https://muse.ai/", title: "Chat — Muse", text });
+  assert.equal(r.state, "alive");
+  // The greeting alone (no question) with a chat signal is alive too.
+  assert.equal(
+    classifyCreationPage({ url: "https://muse.ai/", title: "", text: "Hey Omar, I'm your personal agent. Chats Connected" }).state,
+    "alive"
+  );
+});
+
+test("classifyCreationPage: activation words without a chat signal stay unknown", () => {
+  // The question + name choices, but no "Chats" / "Connected" /
+  // Settings — a stray page quoting the view, not the chat.
+  assert.equal(
+    classifyCreationPage({ url: "https://muse.ai/", title: "", text: "What would you like to call me? You can always change this later. Archer Pip Muse" }).state,
+    "unknown"
+  );
+  // The greeting alone, no chat signal — also unknown.
+  assert.equal(
+    classifyCreationPage({ url: "https://muse.ai/", title: "", text: "Hey, I'm your personal agent, not just a regular assistant." }).state,
+    "unknown"
+  );
+});
+
 test("classifyCreationPage: verification by URL and by text", () => {
   assert.equal(classifyCreationPage({ url: "https://muse.ai/verification", title: "", text: "hello" }).state, "needs_verification");
   assert.equal(classifyCreationPage({ url: "https://muse.ai/", title: "", text: "Verification required — complete verification to continue." }).state, "needs_verification");
