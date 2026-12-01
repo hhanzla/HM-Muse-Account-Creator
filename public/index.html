@@ -95,6 +95,10 @@
           <label><input type="checkbox" id="headed"> Browser window dikhao</label>
         </div>
         <p class="note">Tick this to watch the browser work in a visible window. If an account fails, the window stays open — close it and the next account starts.</p>
+        <div class="checkrow" style="margin-top:12px">
+          <label><input type="checkbox" id="vpn-from-start"> VPN start se connect rakho</label>
+        </div>
+        <p class="note">Tick this and the VPN connects once at the start of each account and stays on for the whole account — the waitlist step will not connect it again. Off = VPN only at the waitlist step, as before.</p>
         <div class="btnrow">
           <button id="start" class="primary">Start</button>
           <button class="danger" id="stop" disabled>Stop</button>
@@ -195,7 +199,7 @@ $("start").addEventListener("click", async () => {
   const gapMaxSec = Math.max(0, parseInt($("gap-max").value || "0", 10) || 0);
   const r = await fetch("/api/start", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ countries, gapMinSec, gapMaxSec, headed: $("headed").checked }),
+    body: JSON.stringify({ countries, gapMinSec, gapMaxSec, headed: $("headed").checked, vpnFromStart: $("vpn-from-start").checked }),
   });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) formErr.textContent = d.error || "Could not start.";
