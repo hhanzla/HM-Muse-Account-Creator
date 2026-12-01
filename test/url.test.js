@@ -145,6 +145,57 @@ test("classifyCreationPage: disclosure never fires on chat / waitlist / profile 
   );
 });
 
+test("classifyCreationPage: existing account (retry with a Gmail that already has one)", () => {
+  // Hanzla, 1 Dec 2026, from his own manual logins: after the OTP,
+  // no profile form — the page says the account already exists /
+  // is already linked to a Meta profile, with Continue + Create new
+  // account buttons. No screenshot exists, so the wording is his
+  // description — the detection requires "already" + "account" plus
+  // BOTH button labels.
+  const text =
+    "An account already exists for this email. This account is already linked to a Meta profile. Continue to use this account, or create a new account.";
+  assert.equal(classifyCreationPage({ url: "https://muse.ai/", title: "", text }).state, "existing_account");
+  // Variants of the wording.
+  assert.equal(
+    classifyCreationPage({ url: "https://muse.ai/", title: "", text: "You already have an account. Continue or create a new account." }).state,
+    "existing_account"
+  );
+  assert.equal(
+    classifyCreationPage({ url: "https://muse.ai/", title: "", text: "This account is already linked. Continue or create a new account." }).state,
+    "existing_account"
+  );
+});
+
+test("classifyCreationPage: existing account is not confused with profile / waitlist / disclosure", () => {
+  // The profile form has no "already" text and no Create-new-account button.
+  assert.equal(
+    classifyCreationPage({ url: "https://muse.ai/", title: "", text: "Tell us about yourself — First name, Last name, Date of birth. Continue." }).state,
+    "profile"
+  );
+  // The waitlist has no "already" text and no Create-new-account button.
+  assert.equal(
+    classifyCreationPage({
+      url: "https://muse.ai/access",
+      title: "",
+      text: "Join the waitlist for Muse Muse isn't available in your country or region yet. We'll let you know when it's available to you.",
+    }).state,
+    "waitlist"
+  );
+  // The disclosure has no "already" text and no Create-new-account button.
+  assert.equal(
+    classifyCreationPage({ url: "https://muse.ai/access/disclosure", title: "", text: "Get started with Muse Your personal AI agent Continue" }).state,
+    "disclosure"
+  );
+  // And the existing-account screen is not a waitlist or a disclosure.
+  const text = "An account already exists for this email. Continue to use this account, or create a new account.";
+  assert.equal(classifyCreationPage({ url: "https://muse.ai/", title: "", text }).state, "existing_account");
+  // Without the Create-new-account button it is NOT an existing-account screen.
+  assert.notEqual(
+    classifyCreationPage({ url: "https://muse.ai/", title: "", text: "An account already exists for this email. Continue." }).state,
+    "existing_account"
+  );
+});
+
 test("classifyCreationPage: unknown when nothing matches", () => {
   const r = classifyCreationPage({ url: "https://muse.ai/", title: "", text: "Something entirely different." });
   assert.equal(r.state, "unknown");

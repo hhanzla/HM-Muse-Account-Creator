@@ -857,6 +857,10 @@ test("HEADED_LEAVE_OPEN_TIMEOUT_MS is 5 minutes", () => {
 
 const PROFILE_TEXT = "Tell us about yourself First name Last name Date of birth Continue";
 const WAITLIST_TEXT = "You're on the waitlist. We'll let you know when you can join.";
+// The real waitlist page from Hanzla's 1 Dec 2026 screenshot:
+// heading + "not available in your country" text, at /access.
+const LIVE_WAITLIST_TEXT =
+  "Join the waitlist for Muse\nMuse isn't available in your country or region yet. We'll let you know when it's available to you.";
 const CHAT_TEXT = "Ask Muse anything — new chat";
 const DISCLOSURE_TEXT =
   "Get started with Muse Your personal AI agent Hand off tasks, from sorting your inbox to booking a reservation. " +
@@ -1008,7 +1012,12 @@ test("fillProfileForm: text-input DOB fallback fills month/day/year inputs", asy
 // profileCreatingMs: the submit button reads "Creating account…"
 // until the navigation lands (the live muse8 case — mid-submit,
 // not stuck).
-function signupFlowWithProfile({ profileStuck = false, profileSlowMs = 0, profileCreatingMs = 0 } = {}) {
+// profileUnknownMs: after the submit, the navigation passes through
+// an empty mid-navigation page at https://muse.ai/ ("unknown") at
+// this delay, before the waitlist arrives at /access at
+// profileWaitlistMs (the live 1 Dec 14:27 case). profileUnknownStuck:
+// the page stays "unknown" forever after the submit.
+function signupFlowWithProfile({ profileStuck = false, profileSlowMs = 0, profileCreatingMs = 0, profileUnknownMs = 0, profileWaitlistMs = 0, profileUnknownStuck = false } = {}) {
   const { page, root, form, cont } = loginPage();
   let sentAt = null;
   const code = codeEl();
@@ -1026,10 +1035,25 @@ function signupFlowWithProfile({ profileStuck = false, profileSlowMs = 0, profil
   if (!profileStuck) {
     prof.cont.onClick = () => {
       if (profileCreatingMs) prof.cont.text = "Creating account…";
-      setTimeout(() => {
-        root.replaceChildren();
-        page.setState("https://muse.ai/", WAITLIST_TEXT);
-      }, profileSlowMs + profileCreatingMs);
+      if (profileUnknownMs) {
+        // Mid-navigation "unknown": the page goes empty at
+        // https://muse.ai/ (form gone, no text) before the waitlist
+        // arrives at /access — or never, when stuck.
+        setTimeout(() => {
+          root.replaceChildren();
+          page.setState("https://muse.ai/", "");
+        }, profileUnknownMs);
+        if (!profileUnknownStuck) {
+          setTimeout(() => {
+            page.setState("https://muse.ai/access", LIVE_WAITLIST_TEXT);
+          }, profileWaitlistMs || profileUnknownMs + 400);
+        }
+      } else {
+        setTimeout(() => {
+          root.replaceChildren();
+          page.setState("https://muse.ai/", WAITLIST_TEXT);
+        }, profileSlowMs + profileCreatingMs);
+      }
     };
   }
   return { page, root, prof, sentAt: () => sentAt };
@@ -1149,6 +1173,112 @@ test("createAccount: a profile form slow to navigate still continues to the wait
   }
 });
 
+test("createAccount: a profile submit passing through 'unknown' still reaches the waitlist (no false failure)", async () => {
+  // The live 1 Dec 14:27 case: after the profile submit the page
+  // passed through an empty mid-navigation page at https://muse.ai/
+  // ("unknown") and the waitlist only arrived seconds later at
+  // /access — the old code failed on the stale unknown and the VPN
+  // bypass never ran. The post-profile poll must wait for a known
+  // state instead.
+  // Timings: the 2s settle sleep ends ~2000ms after the submit, so
+  // the profile poll first sees the form (with the "Creating
+  // account…" button), then the empty page at 2100ms, then the
+  // waitlist at 2500ms.
+  const { page, sentAt } = signupFlowWithProfile({
+    profileCreatingMs: 2100,
+    profileUnknownMs: 2100,
+    profileWaitlistMs: 2500,
+  });
+  const logs = [];
+  let vpnConnects = 0;
+  const vpn = {
+    disconnect: async () => {},
+    connect: async () => {
+      vpnConnects++;
+    },
+  };
+  // The VPN reload lands on the chat.
+  page._onReload = async () => {
+    page.setState("https://muse.ai/", CHAT_TEXT);
+  };
+  const provider = recordingProvider([], () => ({
+    code: "399912",
+    dateMs: sentAt() + 50,
+    from: "notification@email.meta.com",
+    subject: "Use code 399912 to log in",
+  }));
+  const restore = stubPlaywright(page);
+  try {
+    const row = await createAccount({
+      ...SIGNUP_OPTS,
+      onLog: (m) => logs.push(m),
+      vpn,
+      vpnLocations: [{ id: "us-nyc", label: "US NYC" }],
+      otpProvider: provider,
+      profilePollIntervalMs: 50,
+      profilePollWindowMs: 5000,
+    });
+    assert.ok(
+      logs.some((m) => /Account is still being created — waiting… \(\d+s\/\d+s\)/.test(m)),
+      "the profile poll saw the mid-submit form first: " + JSON.stringify(logs)
+    );
+    assert.ok(
+      logs.some((m) => /After signup: unknown — waiting… \(\d+s\/\d+s\)/.test(m)),
+      "the post-profile unknown wait ran instead of failing at once: " + JSON.stringify(logs)
+    );
+    assert.ok(
+      logs.some((m) => /^After signup: waitlist — /.test(m)),
+      "the waitlist was reached after the unknown cleared: " + JSON.stringify(logs)
+    );
+    assert.equal(vpnConnects, 1, "the VPN bypass ran instead of failing");
+    assert.ok(row.accessedAt, "chat reached after the bypass");
+    assert.equal(row.status, "created");
+  } finally {
+    restore();
+  }
+});
+
+test("createAccount: an 'unknown' page after the profile that never resolves still fails with the inventory", async () => {
+  // The flip side of the fix: when the page stays unknown after the
+  // profile submit, the run must still fail (with the inventory +
+  // page text) once the window expires — never hang, never proceed.
+  const { page, sentAt } = signupFlowWithProfile({
+    profileUnknownMs: 100,
+    profileUnknownStuck: true,
+  });
+  const provider = recordingProvider([], () => ({
+    code: "399912",
+    dateMs: sentAt() + 50,
+    from: "notification@email.meta.com",
+    subject: "Use code 399912 to log in",
+  }));
+  const restore = stubPlaywright(page);
+  try {
+    await assert.rejects(
+      () =>
+        createAccount({
+          ...SIGNUP_OPTS,
+          vpn: { disconnect: async () => {}, connect: async () => {} },
+          vpnLocations: [{ id: "us-nyc", label: "US NYC" }],
+          otpProvider: provider,
+          // Small poll window so the test need not wait the 30s default.
+          profilePollIntervalMs: 50,
+          profilePollWindowMs: 200,
+        }),
+      (err) => {
+        assert.match(err.message, /Signup did not reach the chat or the waitlist/);
+        assert.doesNotMatch(err.message, /Profile step did not advance/, "the profile poll did not false-fail — it returned the unknown");
+        assert.match(err.message, /Inputs:/, "error carries the page inventory");
+        assert.match(err.message, /Page text:/, "error carries the page text");
+        assert.match(err.message, /https:\/\/muse\.ai\//, "error names the page URL");
+        return true;
+      }
+    );
+  } finally {
+    restore();
+  }
+});
+
 test("createAccount: a profile form that does not advance fails with the profile error", async () => {
   const { page, sentAt } = signupFlowWithProfile({ profileStuck: true });
   const provider = recordingProvider([], () => ({
@@ -1239,6 +1369,53 @@ test("createAccount in headed mode: the failure reason is logged before the leav
   }
 });
 
+// ---------- existing-account screen (retry on the same Gmail) ----------
+// (2026-12-01, Hanzla from his own manual logins: on a retry with a
+// Gmail that already has a Muse account, after the OTP no profile
+// form appears — the page says the account already exists / is
+// already linked to a Meta profile, with two buttons: Continue (use
+// the existing account) and Create new account. The script must
+// click Continue — NEVER "Create new account".)
+
+// The screen's wording is Hanzla's description (no screenshot
+// exists); the classifier needs "already" + "account" plus BOTH
+// button labels.
+const EXISTING_ACCOUNT_TEXT =
+  "An account already exists for this email. This account is already linked to a Meta profile. Continue to use this account, or create a new account.";
+
+function existingAccountFormEl() {
+  const form = new FakeEl({ tag: "form" });
+  const cont = form.append(new FakeEl({ tag: "button", attrs: { type: "submit" }, text: "Continue" }));
+  const createNew = form.append(new FakeEl({ tag: "button", attrs: { type: "button" }, text: "Create new account" }));
+  return { form, cont, createNew };
+}
+
+// Signup with NO profile step and an existing account: code accepted
+// → the existing-account screen appears instead of the profile form.
+function signupFlowExistingAccount() {
+  const { page, root, form, cont } = loginPage();
+  let sentAt = null;
+  const code = codeEl();
+  const verify = new FakeEl({ tag: "button", attrs: { type: "submit" }, text: "Verify" });
+  const existing = existingAccountFormEl();
+  cont.onClick = () => {
+    sentAt = Date.now();
+    setTimeout(() => form.replaceChildren(code, verify), 50);
+  };
+  verify.onClick = () => {
+    root.replaceChildren(existing.form);
+    page.setState("https://muse.ai/", EXISTING_ACCOUNT_TEXT);
+  };
+  // Continue lands on the waitlist. Create new account has no
+  // onClick on purpose — if the script ever clicks it, its click
+  // counter still proves it.
+  existing.cont.onClick = () => {
+    root.replaceChildren();
+    page.setState("https://muse.ai/access", LIVE_WAITLIST_TEXT);
+  };
+  return { page, root, existing, sentAt: () => sentAt };
+}
+
 // ---------- disclosure screen (after the VPN reload) ----------
 // (2026-12-01, Hanzla from the live run: after the VPN reload a
 // disclosure appears — click Continue on it too.)
@@ -1317,6 +1494,83 @@ test("createAccount: a disclosure that does not advance after Continue fails wit
       (err) => {
         assert.match(err.message, /Disclosure did not advance/);
         assert.match(err.message, /Continue/, "inventory shows the disclosure Continue button");
+        return true;
+      }
+    );
+  } finally {
+    restore();
+  }
+});
+
+test("createAccount: an existing-account screen after the code clicks Continue, never Create new account", async () => {
+  // The live retry case (Hanzla, 1 Dec 2026): hanzlahorror already
+  // has an account, so after the OTP no profile form appears — the
+  // page offers Continue (use the existing account) vs Create new
+  // account. The script must click Continue and carry on to the
+  // waitlist bypass.
+  const { page, existing, sentAt } = signupFlowExistingAccount();
+  const logs = [];
+  let vpnConnects = 0;
+  const vpn = {
+    disconnect: async () => {},
+    connect: async () => {
+      vpnConnects++;
+    },
+  };
+  // The VPN reload lands on the chat.
+  page._onReload = async () => {
+    page.setState("https://muse.ai/", CHAT_TEXT);
+  };
+  const provider = recordingProvider([], () => ({
+    code: "399912",
+    dateMs: sentAt() + 50,
+    from: "notification@email.meta.com",
+    subject: "Use code 399912 to log in",
+  }));
+  const restore = stubPlaywright(page);
+  try {
+    const row = await createAccount({
+      ...SIGNUP_OPTS,
+      onLog: (m) => logs.push(m),
+      vpn,
+      vpnLocations: [{ id: "us-nyc", label: "US NYC" }],
+      otpProvider: provider,
+    });
+    assert.equal(existing.cont.clicked, 1, "Continue was clicked once");
+    assert.equal(existing.createNew.clicked, 0, "Create new account was NEVER clicked");
+    assert.ok(logs.some((m) => /Account already exists — continuing/.test(m)), "the existing-account screen was logged");
+    assert.ok(!logs.some((m) => /Profile form is showing/.test(m)), "no profile form was filled — none appears on a retry");
+    assert.equal(vpnConnects, 1, "the flow continued to the waitlist bypass");
+    assert.ok(row.accessedAt, "chat reached after the bypass");
+    assert.equal(row.status, "created");
+  } finally {
+    restore();
+  }
+});
+
+test("createAccount: an existing-account screen that does not advance after Continue fails with the existing-account error", async () => {
+  const { page, existing, sentAt } = signupFlowExistingAccount();
+  // No onClick on Continue: the screen stays showing.
+  existing.cont.onClick = null;
+  const provider = recordingProvider([], () => ({
+    code: "399912",
+    dateMs: sentAt() + 50,
+    from: "notification@email.meta.com",
+    subject: "Use code 399912 to log in",
+  }));
+  const restore = stubPlaywright(page);
+  try {
+    await assert.rejects(
+      () =>
+        createAccount({
+          ...SIGNUP_OPTS,
+          vpn: { disconnect: async () => {}, connect: async () => {} },
+          vpnLocations: [{ id: "us-nyc", label: "US NYC" }],
+          otpProvider: provider,
+        }),
+      (err) => {
+        assert.match(err.message, /Account already exists and did not advance/);
+        assert.match(err.message, /Create new account/, "inventory shows both buttons");
         return true;
       }
     );
