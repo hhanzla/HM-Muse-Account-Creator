@@ -6,10 +6,11 @@
  * the server (it reads the results path + .ovpn dir + email.txt path
  * at require time). A fake .ovpn file makes the /api/start .ovpn
  * check pass. The batch is the tmp email.txt list (2 TARGET mails) —
- * each account is created with the creation Gmail, then switched to
- * the next muse-mail: every run attempts the whole list, and re-runs
- * skip the mails already created, so tests that start a run delete
- * the results file first.
+ * every account is created with the plain creation Gmail, then
+ * Settings opens so the mail can be changed to the next muse-mail:
+ * every run attempts the whole list, and re-runs skip the mails
+ * already created, so tests that start a run delete the results
+ * file first.
  */
 "use strict";
 
@@ -31,10 +32,6 @@ const emailListFile = path.join(tmpDir, "email.txt");
 const EMAIL_LIST_TEXT = "muse9xxxx@devlink.bond\nmuse10yyyy@myyportfolio.cyou\n";
 fs.writeFileSync(emailListFile, EMAIL_LIST_TEXT);
 process.env.CREATOR_EMAIL_LIST_FILE = emailListFile;
-// A sample gmail-variants.txt for /api/start validation.
-const variantsFile = path.join(tmpDir, "gmail-variants.txt");
-fs.writeFileSync(variantsFile, "hanzlahorror+var1@gmail.com\nhanzlahorror+var2@gmail.com\n");
-process.env.CREATOR_GMAIL_VARIANTS_FILE = variantsFile;
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -42,8 +39,8 @@ const { server, runner, shutdown } = require("../server");
 const { loadResults } = require("../lib/results");
 
 // No browser, no tunnel: the run just records "created" rows —
-// each on its target muse-mail, as the real engine returns them
-// once the email change succeeds.
+// the stub stands in for the real engine (which returns
+// created_needs_email_change rows now that it only opens Settings).
 runner._createFn = async (opts) => ({
   gmail: opts.domainMail,
   domainMail: opts.domainMail,
@@ -123,18 +120,6 @@ test("an empty email.txt is a 400 before any browser opens", async () => {
     assert.equal(runner.running, false, "no run started");
   } finally {
     fs.writeFileSync(emailListFile, EMAIL_LIST_TEXT);
-  }
-});
-
-test("a missing gmail-variants.txt is a 400 before any browser opens", async () => {
-  fs.renameSync(variantsFile, variantsFile + ".bak");
-  try {
-    const { status, body } = await postStart({ countries: ["us"], gapMinSec: 0, gapMaxSec: 0 });
-    assert.equal(status, 400);
-    assert.match(String(body.error || ""), /gmail-variants\.txt not found/);
-    assert.equal(runner.running, false, "no run started");
-  } finally {
-    fs.renameSync(variantsFile + ".bak", variantsFile);
   }
 });
 
