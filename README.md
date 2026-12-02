@@ -1,17 +1,19 @@
 # HM Muse Account Creator — Phase 2
 
 Creates Muse accounts on Hanzla's Windows laptop, automatically.
-Each account is created **with a Gmail variant** — one of the 100
-variants of `hanzlahorror@gmail.com` in `gmail-variants.txt` (dot
-and plus tricks; all mail lands in the same inbox) — and then its
-email is changed in Settings to one of his own muse-mails from
-`email.txt` (one mail per line). The same steps Hanzla does by
+Each account is created **with the plain creation Gmail**
+`hanzlahorror@gmail.com` (CREATOR_GMAIL) — the SAME Gmail for every
+account: signup with a dot- or plus-trick variant of it does NOT
+work. After the account is created, the script only OPENS Settings
+(Meta Accounts Center) — Hanzla changes the mail to one of his own
+muse-mails from `email.txt` (one mail per line) there himself, for
+now; he will dictate the steps later. The same steps Hanzla does by
 hand, per account:
 
-1. **Sign up on the Gmail variant** — VPN OFF → muse.ai → wait for the
+1. **Sign up on the creation Gmail** — VPN OFF → muse.ai → wait for the
    page to load (the Continue button is greyed out while it loads;
    the script only touches the form once Continue is visible AND
-   enabled) → enter the next unused variant from `gmail-variants.txt`
+   enabled) → enter the creation Gmail (`hanzlahorror@gmail.com`)
    → Continue → the OTP is fetched automatically from the creation
    Gmail's inbox (see below) and entered. A profile form can ask for first name, last name and
    date of birth — filled with a random 18+ identity (the accounts
@@ -30,14 +32,19 @@ hand, per account:
    arbitrary (Hanzla confirmed Muse is available in exactly these
    countries) — it lives in `VPN_COUNTRIES` in `.env`, and the
    webpage lets you pick which countries a run uses.
-3. **Change the email in Settings** — after the account is created,
-   the script opens the chat's Settings page, fills the email field
-   with the next muse-mail from `email.txt`, submits, and confirms
-   with the OTP fetched from the OTP inbox (see below). If Settings
-   has no email field, the account stays on its Gmail variant with
-   status `created_needs_email_change` instead of failing.
-4. **Done — the account exists on the muse-mail.** The window
-   closes and the next account starts (next variant + next mail).
+3. **Open Settings** — after the account is created, the script
+   opens the chat's Settings (Meta Accounts Center, usually a new
+   tab, which the script follows) and stops there. Hanzla changes
+   the mail to the next muse-mail from `email.txt` himself, for now
+   — he will dictate the steps later. In headed mode the window is
+   held open on Settings until it is closed by hand, so the change
+   can be done right there. The account stays on the creation Gmail
+   with status `created_needs_email_change` until the change is
+   done. (If the account is already on its target mail — the
+   same-mail skip — no Settings step runs and the status is
+   `created`.)
+4. **Done — the account exists on the creation Gmail.** The window
+   closes and the next account starts (same Gmail + next mail).
    An already-created
    mail shows "Continue with your Meta Account" instead of the
    profile form — the script clicks Continue and that mail is done
@@ -55,12 +62,12 @@ Stop, live log, manual OTP box.
 **Creation only.** No bot, no redemptions, no token operations —
 the Telegram bot is Phase 3 and comes later. The script NEVER writes
 to the panel's Firestore: results land in `data/results.json`
-(the muse-mail, `createdAt`, status, plus the Gmail variant used as
+(the muse-mail, `createdAt`, status, plus the creation Gmail used as
 `signupGmail`) for import into the panel
 later. `createdAt` is the moment the signup OTP is accepted — the
 panel's 48h timer runs from there. **Re-runs are idempotent:**
 mails that already have a `created` row in `data/results.json`
-are skipped, and Gmail variants already used are never reused.
+are skipped.
 
 ## email.txt — the mail list
 
@@ -71,27 +78,25 @@ the page). The file is **gitignored** — it lives on the laptop only
 and is never committed. If it is missing or empty, Start fails with
 a clear message and nothing opens.
 
-## gmail-variants.txt — the signup variants
+## gmail-variants.txt — no longer used for signup
 
 100 Gmail variants of `hanzlahorror@gmail.com` (dot and plus tricks),
-one per line, committed in the repo. One variant is used per account,
-in order, never reused — variants with a `created` or
-`created_needs_email_change` row in `data/results.json` are skipped.
-When the list runs out the run stops with a clear message; add more
-variants to the file to keep going (100 variants = max 100 accounts
-from this list).
+one per line, committed in the repo. Signup with a variant does NOT
+work (Hanzla, 2 Dec 2026) — every account signs up with the plain
+creation Gmail instead — so the run no longer reads this file. It
+stays in the repo, untouched, in case it is ever needed again.
 
 ## The two Gmail inboxes
 
 Two Gmails are connected once each on the webpage (OAuth):
 
 - **Creation Gmail** (`CREATOR_GMAIL` in `.env`, `hanzlahorror@gmail.com`) —
-  the signup OTP for each Gmail variant lands here (every variant
-  delivers to this inbox); the script reads it straight from here
+  the signup OTP lands here (every account signs up with this Gmail);
+  the script reads it straight from here
   (latest code only, Muse-only filter).
 - **OTP inbox** (`FORWARD_GMAIL` in `.env`, `hazzimasood@gmail.com`) —
-  the muse-mails forward their mail here; the email-change OTP is
-  read from this inbox.
+  the muse-mails forward their mail here; the email-change OTP will
+  be read from this inbox once Hanzla dictates the mail-change steps.
 
 Without a connection, the page asks you to type each OTP by hand
 instead (a box appears with a countdown).
@@ -153,14 +158,16 @@ npm start
 
 - **Gmail connects** — two buttons: connect the creation Gmail
   (`CREATOR_GMAIL`, signup OTPs) and the OTP inbox
-  (`FORWARD_GMAIL`, email-change OTPs). Each opens Google's consent
+  (`FORWARD_GMAIL`, email-change OTPs — for the mail-change steps
+  Hanzla will dictate later). Each opens Google's consent
   screen once; the tokens are saved in `config/` on this laptop
   only. Without a connection, the page asks you to type each OTP by
   hand instead (a box appears with a countdown).
 - **Mails** — the page shows the `email.txt` status: how many mails,
   how many already created, how many to go.
-- **Gmail variants** — the page shows how many of the 100 variants
-  are used and how many remain.
+- **Creation Gmail** — the page shows the creation Gmail
+  (`CREATOR_GMAIL`) every account signs up with, and whether it is
+  connected.
 - **New batch** — the VPN countries to use (checkboxes, US first —
   a country with no .ovpn files shows disabled).
 - **Start / Stop** — Start runs the whole `email.txt` list in the
@@ -169,7 +176,7 @@ npm start
   (min–max, default 0 = no gap, so accounts run back to back).
   Stop ends the run after the current step: the browser closes and
   the VPN drops.
-- **Browser window dikhao (headed mode)** — tick the checkbox on the New-batch form to watch the browser work in a visible window instead of headless. It runs in slow motion (300ms between actions) so the clicks and typing are followable live. If an account fails, its window stays open so you can see exactly what happened — close the window and the next account starts (or it continues on its own after 5 minutes). Same thing via `.env`: `CREATOR_HEADED=1` turns headed on for every run; either the checkbox or the env var opts in. Headless stays the default when both are off.
+- **Browser window dikhao (headed mode)** — tick the checkbox on the New-batch form to watch the browser work in a visible window instead of headless. It runs in slow motion (300ms between actions) so the clicks and typing are followable live. If an account fails, its window stays open so you can see exactly what happened — close the window and the next account starts (or it continues on its own after 5 minutes). After an account is created, its window also stays open on Settings, so the mail can be changed right there — close the window and the next account starts the same way. Same thing via `.env`: `CREATOR_HEADED=1` turns headed on for every run; either the checkbox or the env var opts in. Headless stays the default when both are off.
 - **Live log** — every step, with attempts + seconds left while
   waiting for an OTP. Nothing ever spins forever: OTP waits cap at
   120s, manual OTPs at 5 min.
@@ -181,12 +188,12 @@ One row per mail:
 
 ```json
 {
-  "gmail": "muse9xxxx@devlink.bond",
-  "signupGmail": "hanzlahorror+abc123@gmail.com",
+  "gmail": "hanzlahorror@gmail.com",
+  "signupGmail": "hanzlahorror@gmail.com",
   "createdAt": "2026-12-01T06:00:00.000Z",
   "accessedAt": "2026-12-01T06:02:00.000Z",
-  "status": "created",
-  "error": "",
+  "status": "created_needs_email_change",
+  "error": "Settings opened — email change steps pending.",
   "vpnLocation": "us-nyc",
   "finishedAt": "2026-12-01T06:03:00.000Z"
 }
@@ -217,9 +224,9 @@ file-level:
   password is written to a temp file for OpenVPN only and deleted
   the moment the tunnel goes down. OTPs and passwords are never
   logged or printed.
-- **One variant + one mail, one account** — each account uses one
-  Gmail variant and one muse-mail; a re-run skips mails already
-  marked `created` and variants already used.
+- **One Gmail + one mail, one account** — each account signs up with
+  the creation Gmail and targets one muse-mail; a re-run skips mails
+  already marked `created`.
 - **Gaps between creations** — a random gap after each account, set on the webpage ("Gap after each account", seconds, 0 = no gap, the default). The .env values `CREATE_GAP_MIN_MS` / `CREATE_GAP_MAX_MS` (2–5 min) are only the fallback when the form sends no gap.
 - **Always the latest OTP** — Gmail fetches only accept codes newer
   than the moment the code was requested, so a stale code from an
@@ -257,7 +264,7 @@ npm test
 
 Unit tests for the pure logic (URL trimming, US-location rotation,
 OTP parsing/selection, `createdAt` handling, output JSON shape,
-the `email.txt` list reader, the Gmail-variant list reader and
-skip-used/exhaustion, the Settings email-change step, the "can't create" popup path, and the
+the `email.txt` list reader, the Gmail-variant list reader (kept,
+unused by the run), the Settings open-only step, the "can't create" popup path, and the
 batch runner's skip-on-rerun). The browser parts are mocked out —
 no Chromium or network needed.

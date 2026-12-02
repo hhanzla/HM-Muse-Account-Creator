@@ -28,7 +28,7 @@ const { EventEmitter } = require("node:events");
 const {
   createAccount,
   bypassWaitlist,
-  changeEmail,
+  openSettings,
   findEmailInput,
   findCodeInput,
   findProfileForm,
@@ -813,7 +813,9 @@ function signupFlow() {
 // The real provider's contract, reduced: apply the stale-code filter
 // to one candidate mail and throw when nothing passes it. Records
 // every call's inbox + address so tests can assert which inbox a
-// step read from (signup = "creator", email-change = "otp").
+// step read from (signup = "creator"; "otp" is the forward inbox,
+// unused by the engine now — the mail change happens in Settings,
+// by hand for now).
 function recordingProvider(seen, makeMail) {
   return async ({ inbox, address, after }) => {
     seen.push({ after: new Date(after), inbox, address });
@@ -824,7 +826,7 @@ function recordingProvider(seen, makeMail) {
 }
 
 const SIGNUP_OPTS = {
-  gmail: "hanzlahorror+creator1@gmail.com",
+  gmail: "hanzlahorror@gmail.com",
   domainMail: "muse9xxxx@devlink.bond",
   vpn: null,
   vpnLocations: [],
@@ -848,12 +850,12 @@ test("createAccount: a code sent at submit time is picked (cutoff is before the 
   const restore = stubPlaywright(page);
   try {
     const row = await createAccount({ ...SIGNUP_OPTS, otpProvider: provider });
-    // Signup completed (the code was accepted); the email-change
-    // step then runs after the chat loads and succeeds (no code
-    // asked), so the account ends on the muse-mail.
-    assert.equal(row.status, "created");
-    assert.equal(row.gmail, "muse9xxxx@devlink.bond");
-    assert.equal(row.signupGmail, "hanzlahorror+creator1@gmail.com", "the signup variant is recorded on the row");
+    // Signup completed (the code was accepted); Settings then opens
+    // after the chat loads and the account stays on the creation
+    // Gmail — the mail change happens in Settings, by hand for now.
+    assert.equal(row.status, "created_needs_email_change");
+    assert.equal(row.gmail, "hanzlahorror@gmail.com", "the account stays on the creation Gmail");
+    assert.equal(row.signupGmail, "hanzlahorror@gmail.com", "the signup Gmail is recorded on the row");
     assert.ok(row.createdAt, "createdAt recorded — the code was accepted");
     assert.equal(seen.length, 1, "OTP fetched once");
     assert.ok(
@@ -861,19 +863,20 @@ test("createAccount: a code sent at submit time is picked (cutoff is before the 
       "cutoff (" + seen[0].after.toISOString() + ") predates the sent code"
     );
     assert.equal(seen[0].inbox, "creator", "the signup OTP comes from the creation Gmail's own inbox");
-    assert.equal(seen[0].address, "hanzlahorror+creator1@gmail.com", "the signup OTP search is to:<the variant used for this signup>");
+    assert.equal(seen[0].address, "hanzlahorror@gmail.com", "the signup OTP search is to:<the Gmail used for this signup>");
     assert.ok(page.waitedStates.includes("networkidle"), "page settled (network idle) before the form was touched");
   } finally {
     restore();
   }
 });
 
-test("createAccount: a full run ends at created on the muse-mail", async () => {
-  // A full run must end with the account on the muse-mail: signup
-  // on the creation Gmail, chat loads, then the email-change step
-  // (Settings → email field → Save) switches the account to the
-  // target muse-mail. The provider records every call, so the
-  // signup OTP's inbox is visible too.
+test("createAccount: a full run ends at created_needs_email_change with Settings open", async () => {
+  // A full run must end with the account created on the creation
+  // Gmail and Settings open: signup on the creation Gmail, chat
+  // loads, then the open-Settings step runs (Settings → Accounts
+  // Center) and the account stays on the creation Gmail — Hanzla
+  // changes the mail in Settings himself, for now. The provider
+  // records every call, so the signup OTP's inbox is visible too.
   const { page, root, form, cont } = loginPage();
   const code = codeEl();
   const verify = new FakeEl({ tag: "button", attrs: { type: "submit" }, text: "Verify" });
@@ -901,15 +904,15 @@ test("createAccount: a full run ends at created on the muse-mail", async () => {
   try {
     const logs = [];
     const row = await createAccount({ ...SIGNUP_OPTS, onLog: (m) => logs.push(m), otpProvider: provider });
-    assert.equal(row.status, "created");
+    assert.equal(row.status, "created_needs_email_change");
     assert.equal(row.domainMail, "muse9xxxx@devlink.bond");
-    assert.equal(row.gmail, "muse9xxxx@devlink.bond");
-    assert.equal(row.signupGmail, "hanzlahorror+creator1@gmail.com", "the signup variant is recorded on the row");
+    assert.equal(row.gmail, "hanzlahorror@gmail.com", "the account stays on the creation Gmail");
+    assert.equal(row.signupGmail, "hanzlahorror@gmail.com", "the signup Gmail is recorded on the row");
     assert.ok(row.createdAt, "createdAt recorded — the code was accepted");
-    assert.equal(settings.clicked, 1, "Settings was clicked — the email-change step runs after the chat loads");
+    assert.equal(settings.clicked, 1, "Settings was clicked — the open-Settings step runs after the chat loads");
     assert.ok(calls.length >= 1, "the signup OTP was fetched");
     assert.ok(calls.every((c) => c.inbox === "creator"), "the signup OTP comes from the creation Gmail's inbox");
-    assert.ok(calls.every((c) => c.address === "hanzlahorror+creator1@gmail.com"), "the signup OTP search is to:<the variant used for this signup>");
+    assert.ok(calls.every((c) => c.address === "hanzlahorror@gmail.com"), "the signup OTP search is to:<the Gmail used for this signup>");
     assert.ok(
       logs.every((m) => !m.includes("399912")),
       "the OTP code value (399912) never appears in any log line — only 'OTP found' style lines"
@@ -975,7 +978,7 @@ test("createAccount: a form that hydrates while the page settles submits on the 
   const restore = stubPlaywright(page);
   try {
     const row = await createAccount({ ...SIGNUP_OPTS, otpProvider: provider });
-    assert.equal(row.status, "created");
+    assert.equal(row.status, "created_needs_email_change");
     assert.ok(row.createdAt, "createdAt recorded — the first click landed after hydration");
     assert.ok(page.waitedStates.includes("networkidle"));
   } finally {
@@ -1114,7 +1117,7 @@ test("createAccount: a page still loading at open time is held before the submit
   const restore = stubPlaywright(page);
   try {
     const row = await createAccount({ ...SIGNUP_OPTS, onLog: (m) => logs.push(m), otpProvider: provider, stableMs: 10, stableTimeoutMs: 5000 });
-    assert.equal(row.status, "created");
+    assert.equal(row.status, "created_needs_email_change");
     assert.ok(page.waitedStates.includes("load"), "the load event was waited for before touching the form");
     assert.ok(fillAt >= loadResolvedAt, "the Gmail was only entered after the page finished loading");
     assert.ok(enabledAt > 0 && fillAt >= enabledAt, "the Gmail was only entered after the Continue button became visible + enabled");
@@ -1290,15 +1293,15 @@ const EXISTING_ACCOUNT_TEXT = [
   "Create new account",
 ].join("\n");
 // Land on the chat AND put the chat's Settings control in the DOM:
-// every fake chat has one (the live chat does). The email-change
-// step clicks it after the chat loads and fills the settings email
-// field with the target muse-mail.
+// every fake chat has one (the live chat does). The open-Settings
+// step clicks it after the chat loads — the engine only opens
+// Settings, it never fills anything there.
 function landOnChat(page, root) {
   const settings = new FakeEl({ tag: "button", text: "Settings" });
   settings.onClick = () => {
-    // Settings opens the account settings, with an email field and
-    // a Save button — the email-change step fills it with the
-    // target muse-mail and submits.
+    // Settings opens the account settings page. The fake form below
+    // is inert now — it only stays so the page still looks like the
+    // live Settings view; the engine never touches it.
     page.setState("https://muse.ai/", SETTINGS_TEXT);
     const settingsForm = new FakeEl({ tag: "form" });
     settingsForm.append(new FakeEl({ tag: "input", attrs: { type: "email", name: "email" } }));
@@ -1510,8 +1513,8 @@ test("fillProfileForm: text-input DOB fallback fills month/day/year inputs", asy
 });
 
 // Full signup flow with the profile step: login → code → profile →
-// waitlist → VPN bypass (reload → chat) → email change skipped (no
-// Settings button on the fake page).
+// waitlist → VPN bypass (reload → chat) → Settings opens and the
+// account stays on the creation Gmail (created_needs_email_change).
 // profileSlowMs: delay the navigation away from the profile form
 // after submit (simulates a slow navigation — the form stays
 // showing for a while even though the submit went through).
@@ -1624,8 +1627,9 @@ test("createAccount: profile form after the code is filled, then the waitlist br
     assert.equal(vpnConnects, 1, "one VPN location tried");
     assert.ok(row.accessedAt, "chat reached after the bypass");
     assert.ok(row.createdAt, "createdAt recorded — the code was accepted");
-    // …and the run ends here — the account is created on the Gmail.
-    assert.equal(row.status, "created");
+    // …and the run ends here — Settings opens and the account stays
+    // on the Gmail (created_needs_email_change).
+    assert.equal(row.status, "created_needs_email_change");
   } finally {
     restore();
   }
@@ -1673,7 +1677,7 @@ test("createAccount: a profile form slow to navigate still continues to the wait
     );
     assert.equal(vpnConnects, 1, "one VPN location tried");
     assert.ok(row.accessedAt, "chat reached after the bypass");
-    assert.equal(row.status, "created");
+    assert.equal(row.status, "created_needs_email_change");
   } finally {
     restore();
   }
@@ -1738,7 +1742,7 @@ test("createAccount: a profile submit passing through 'unknown' still reaches th
     );
     assert.equal(vpnConnects, 1, "the VPN bypass ran instead of failing");
     assert.ok(row.accessedAt, "chat reached after the bypass");
-    assert.equal(row.status, "created");
+    assert.equal(row.status, "created_needs_email_change");
   } finally {
     restore();
   }
@@ -1964,7 +1968,7 @@ test("createAccount: a disclosure screen after the VPN reload is dismissed via C
     assert.ok(logs.some((m) => /Disclosure showing — continuing/.test(m)), "the disclosure was logged");
     assert.equal(vpnConnects, 1, "one VPN location tried");
     assert.ok(row.accessedAt, "chat reached after the disclosure");
-    assert.equal(row.status, "created");
+    assert.equal(row.status, "created_needs_email_change");
   } finally {
     restore();
   }
@@ -2051,28 +2055,28 @@ test("createAccount: an existing-account screen after the code clicks Continue, 
     assert.ok(!logs.some((m) => /Profile form is showing/.test(m)), "no profile form was filled — none appears on a retry");
     assert.equal(vpnConnects, 1, "the flow continued to the waitlist bypass");
     assert.ok(row.accessedAt, "chat reached after the bypass");
-    // The retry reaches alive and the email-change step runs — with
+    // The retry reaches alive and Settings opens — with
     // NO disclosure anywhere in between (Hanzla, 1 Dec 2026: on an
     // already-created account there is no disclosure).
-    assert.equal(settings.clicked, 1, "Settings was clicked on the retry path — the email-change step runs after the chat loads");
-    assert.ok(logs.some((m) => /Changing account email to the domain mail/.test(m)), "the email-change step ran before the account was marked done");
+    assert.equal(settings.clicked, 1, "Settings was clicked on the retry path — the open-Settings step runs after the chat loads");
+    assert.ok(logs.some((m) => /Settings opened/.test(m)), "Settings opened before the account was marked done");
     assert.ok(!logs.some((m) => /Disclosure/i.test(m)), "no disclosure on the retry path");
-    assert.equal(row.status, "created");
-    assert.equal(row.gmail, "muse9xxxx@devlink.bond");
+    assert.equal(row.status, "created_needs_email_change");
+    assert.equal(row.gmail, "hanzlahorror@gmail.com", "the account stays on the creation Gmail");
   } finally {
     restore();
   }
 });
 
-test("createAccount: after the code, the activation (name-choice) view is the logged-in chat — email changed, no 30s unknown poll", async () => {
+test("createAccount: after the code, the activation (name-choice) view is the logged-in chat — Settings opened, no 30s unknown poll", async () => {
   // The live 20:46 run (Hanzla, 1 Dec 2026): after the code the
   // page went straight to the activation view — no
   // existing-account screen, no profile form — and the old
   // classifier called it unknown, so the post-code poll burned the
   // full 30s and FAILED while the chat was right there. The view
-  // must be recognized as alive at once, and the flow must run the
-  // email-change step and mark the account done — never to the VPN
-  // bypass.
+  // must be recognized as alive at once, and the flow must open
+  // Settings and mark the account created_needs_email_change —
+  // never to the VPN bypass.
   const { page, root, sentAt } = signupFlowDirectActivation();
   const logs = [];
   const vpn = {
@@ -2098,10 +2102,10 @@ test("createAccount: after the code, the activation (name-choice) view is the lo
     });
     assert.ok(!logs.some((m) => /After signup: unknown — waiting/.test(m)), "no 30s unknown poll — the activation view is recognized at once");
     assert.ok(logs.some((m) => /After signup: alive/.test(m)), "the activation view classified as alive");
-    assert.ok(logs.some((m) => /Changing account email to the domain mail/.test(m)), "the email-change step ran after the activation view");
+    assert.ok(logs.some((m) => /Settings opened/.test(m)), "Settings opened after the activation view");
     assert.ok(row.accessedAt, "chat reached");
-    assert.equal(row.status, "created");
-    assert.equal(row.gmail, "muse9xxxx@devlink.bond");
+    assert.equal(row.status, "created_needs_email_change");
+    assert.equal(row.gmail, "hanzlahorror@gmail.com", "the account stays on the creation Gmail");
   } finally {
     restore();
   }
@@ -2172,7 +2176,7 @@ test("createAccount: no profile form after the code goes straight to the waitlis
     assert.ok(!logs.some((m) => /Profile form is showing/.test(m)), "the profile step never ran");
     assert.equal(vpnConnects, 1, "went straight to the VPN bypass");
     assert.ok(row.accessedAt, "chat reached after the bypass");
-    assert.equal(row.status, "created");
+    assert.equal(row.status, "created_needs_email_change");
   } finally {
     restore();
   }
@@ -2217,7 +2221,7 @@ test("createAccount: a profile submit still showing 'Creating account…' waits 
     assert.equal(prof.cont.clicked, 1, "profile submitted once");
     assert.equal(vpnConnects, 1, "one VPN location tried");
     assert.ok(row.accessedAt, "chat reached after the bypass");
-    assert.equal(row.status, "created");
+    assert.equal(row.status, "created_needs_email_change");
   } finally {
     restore();
   }
@@ -2263,7 +2267,7 @@ test("createAccount: an 'unknown' page right after the code waits, then continue
     );
     assert.equal(vpnConnects, 1, "one VPN location tried");
     assert.ok(row.accessedAt, "chat reached after the bypass");
-    assert.equal(row.status, "created");
+    assert.equal(row.status, "created_needs_email_change");
   } finally {
     restore();
   }
@@ -2680,7 +2684,7 @@ test("createAccount: VPN is disconnected at the start and never connected when n
       vpnLocations: [US_NYC],
       otpProvider: provider,
     });
-    assert.equal(row.status, "created");
+    assert.equal(row.status, "created_needs_email_change");
     assert.equal(row.vpnLocation, "", "no VPN location — the bypass never ran");
     assert.deepEqual(events.slice(0, 2), ["disconnect", "goto"], "VPN off first, then the first goto: " + JSON.stringify(events));
     assert.ok(!events.some((e) => e.startsWith("connect:")), "no connect at all — the chat loaded directly, no waitlist");
@@ -2694,8 +2698,7 @@ test("createAccount: a disclosure that shows 'Continuing…' for a while still a
   // registered ("Continuing…") but the navigation took ~150ms and
   // the old single check failed ~1s after the click. The settle
   // poll must wait it out — never re-click — and the run must end
-  // created, with the email-change step then switching the account
-  // to the muse-mail.
+  // created_needs_email_change, with Settings open.
   const { page, root, sentAt } = signupFlowWithProfile();
   const logs = [];
   let vpnConnects = 0;
@@ -2742,15 +2745,15 @@ test("createAccount: a disclosure that shows 'Continuing…' for a while still a
       "the poll waited while Continuing… instead of failing: " + JSON.stringify(logs)
     );
     assert.equal(vpnConnects, 1, "one VPN location tried");
-    assert.ok(logs.some((m) => /Changing account email to the domain mail/.test(m)), "the email-change step ran after the chat loaded");
-    assert.equal(row.status, "created");
-    assert.equal(row.gmail, "muse9xxxx@devlink.bond");
+    assert.ok(logs.some((m) => /Settings opened/.test(m)), "Settings opened after the chat loaded");
+    assert.equal(row.status, "created_needs_email_change");
+    assert.equal(row.gmail, "hanzlahorror@gmail.com", "the account stays on the creation Gmail");
   } finally {
     restore();
   }
 });
 
-test("createAccount: reaching the chat runs the email-change step, then marks the account done", async () => {
+test("createAccount: reaching the chat opens Settings, then marks the account created_needs_email_change", async () => {
   const { page, settings, sentAt } = signupFlow();
   const logs = [];
   const provider = recordingProvider([], () => ({
@@ -2766,11 +2769,11 @@ test("createAccount: reaching the chat runs the email-change step, then marks th
       onLog: (m) => logs.push(m),
       otpProvider: provider,
     });
-    assert.equal(row.status, "created");
-    assert.equal(row.gmail, "muse9xxxx@devlink.bond");
+    assert.equal(row.status, "created_needs_email_change");
+    assert.equal(row.gmail, "hanzlahorror@gmail.com", "the account stays on the creation Gmail");
     assert.ok(settings(), "the chat carried a Settings control");
-    assert.equal(settings().clicked, 1, "Settings was clicked — the email-change step runs after the chat loads");
-    assert.ok(logs.some((m) => /Changing account email to the domain mail/.test(m)), "the email-change step ran before the account was marked done");
+    assert.equal(settings().clicked, 1, "Settings was clicked — the open-Settings step runs after the chat loads");
+    assert.ok(logs.some((m) => /Settings opened/.test(m)), "Settings opened before the account was marked done");
   } finally {
     restore();
   }
@@ -2837,9 +2840,9 @@ test("createAccount: a chat with no Settings control keeps the account on the cr
   try {
     const row = await createAccount({ ...SIGNUP_OPTS, otpProvider: provider });
     assert.equal(row.status, "created_needs_email_change", "a missing Settings control degrades the account, never fails it");
-    assert.equal(row.gmail, "hanzlahorror+creator1@gmail.com", "the account stays on the signup variant");
+    assert.equal(row.gmail, "hanzlahorror@gmail.com", "the account stays on the signup Gmail");
     assert.equal(row.domainMail, "muse9xxxx@devlink.bond", "the target mail is still recorded");
-    assert.equal(row.signupGmail, "hanzlahorror+creator1@gmail.com", "the variant used is recorded");
+    assert.equal(row.signupGmail, "hanzlahorror@gmail.com", "the Gmail used is recorded");
     assert.match(row.error, /Settings/, "the reason names Settings");
     assert.ok(row.createdAt, "createdAt recorded — the account exists");
     assert.ok(row.accessedAt, "chat reached");
@@ -2848,98 +2851,209 @@ test("createAccount: a chat with no Settings control keeps the account on the cr
   }
 });
 
-// ---------- changeEmail (Settings page) ----------
+// ---------- openSettings (Settings only — no email change) ----------
+// Hanzla, 2 Dec 2026: after an account is created the engine only
+// OPENS Settings (Meta Accounts Center) — the mail change happens
+// there, by hand for now. openSettings clicks the chat's Settings
+// control, follows the new tab when one opens, logs the URL, and
+// never fills or submits anything.
 
-test("changeEmail: Settings → email field → Save, no code asked → changed", async () => {
-  const root = new FakeEl({ tag: "div" });
-  const page = new FakePage(root, { url: "https://muse.ai/" });
-  const settings = landOnChat(page, root);
-  const calls = [];
-  const provider = async (args) => {
-    calls.push(args);
-    throw new Error("provider must not be called — no code was asked");
+// A fake browser context: pages() returns a FRESH array each call
+// (like real Playwright — openSettings snapshots the list before the
+// click and diffs it after, so a shared array would hide a new tab).
+// `openTab` simulates Settings opening Accounts Center in a new tab.
+function fakeContext(pages) {
+  const list = [...pages];
+  return {
+    pages: () => [...list],
+    openTab: (page) => list.push(page),
   };
-  const got = await changeEmail({
-    page,
-    domainMail: "muse9xxxx@devlink.bond",
-    otpProvider: provider,
-    onLog: () => {},
-    isStopped: () => false,
-  });
-  assert.equal(got.changed, true, "no confirmation asked — the change went through directly");
-  assert.equal(settings.clicked, 1, "Settings was opened — the email change happens on the Settings page");
-  assert.equal(calls.length, 0, "no code input appeared, so no OTP was fetched");
-});
+}
 
-test("changeEmail: a confirmation code is fetched from the OTP inbox and confirmed", async () => {
+test("openSettings: Settings opens Accounts Center in a new tab — opened, URL logged, nothing filled", async () => {
   const root = new FakeEl({ tag: "div" });
   const page = new FakePage(root, { url: "https://muse.ai/" });
+  const accountsRoot = new FakeEl({ tag: "div" });
+  const accountsPage = new FakePage(accountsRoot, { url: "https://accountscenter.meta.com/profile" });
+  // An email field on the Accounts Center page — the engine must
+  // never touch it.
+  const email = accountsRoot.append(new FakeEl({ tag: "input", attrs: { type: "email", name: "email" } }));
+  const context = fakeContext([page]);
   const settings = root.append(new FakeEl({ tag: "button", text: "Settings" }));
-  const settingsForm = new FakeEl({ tag: "form" });
-  settingsForm.append(new FakeEl({ tag: "input", attrs: { type: "email", name: "email" } }));
-  const save = settingsForm.append(new FakeEl({ tag: "button", attrs: { type: "submit" }, text: "Save" }));
-  // Submitting the new mail makes Muse ask for a confirmation code.
-  save.onClick = () => {
-    settingsForm.replaceChildren(
-      codeEl(),
-      new FakeEl({ tag: "button", attrs: { type: "submit" }, text: "Verify" })
-    );
-  };
-  settings.onClick = () => {
-    page.setState("https://muse.ai/", SETTINGS_TEXT);
-    root.append(settingsForm);
-  };
+  settings.onClick = () => context.openTab(accountsPage);
   page.setState("https://muse.ai/", CHAT_TEXT);
-  const calls = [];
-  const provider = async (args) => {
-    calls.push(args);
-    return { code: "654321" };
-  };
-  const got = await changeEmail({
+  const logs = [];
+  const got = await openSettings({
     page,
-    domainMail: "muse9xxxx@devlink.bond",
-    otpProvider: provider,
-    onLog: () => {},
+    context,
+    onLog: (m) => logs.push(m),
     isStopped: () => false,
   });
-  assert.equal(got.changed, true);
-  assert.equal(calls.length, 1, "one OTP fetch — for the email-change confirmation");
-  assert.equal(calls[0].inbox, "otp", "the confirmation code comes from the OTP inbox (where the muse-mails forward)");
-  assert.equal(calls[0].address, "muse9xxxx@devlink.bond", "the confirmation code search is to:<the new mail>");
-  assert.equal(calls[0].purpose, "email-change");
+  assert.equal(got.opened, true);
+  assert.equal(got.reason, "Settings opened — email change steps pending.");
+  assert.equal(settings.clicked, 1, "Settings was clicked once");
+  assert.ok(
+    logs.some((m) => m.includes("https://accountscenter.meta.com/profile")),
+    "the Settings URL is logged: " + JSON.stringify(logs)
+  );
+  assert.equal(email.value, "", "the email field on the new tab was never filled");
 });
 
-test("changeEmail: no Settings control → not changed, with a clear reason", async () => {
-  const root = new FakeEl({ tag: "div" });
-  const page = new FakePage(root, { url: "https://muse.ai/", bodyText: CHAT_TEXT });
-  const got = await changeEmail({
-    page,
-    domainMail: "muse9xxxx@devlink.bond",
-    otpProvider: async () => {
-      throw new Error("provider must not be called — Settings never opened");
-    },
-    onLog: () => {},
-    isStopped: () => false,
-  });
-  assert.equal(got.changed, false);
-  assert.match(got.reason, /Settings/);
-});
-
-test("changeEmail: Settings opens but has no email field → not changed, inventory in the reason", async () => {
+test("openSettings: no new tab — Settings opens on the same page", async () => {
   const root = new FakeEl({ tag: "div" });
   const page = new FakePage(root, { url: "https://muse.ai/" });
+  const context = fakeContext([page]);
   const settings = root.append(new FakeEl({ tag: "button", text: "Settings" }));
   settings.onClick = () => page.setState("https://muse.ai/", SETTINGS_TEXT);
   page.setState("https://muse.ai/", CHAT_TEXT);
-  const got = await changeEmail({
+  const logs = [];
+  const got = await openSettings({
     page,
-    domainMail: "muse9xxxx@devlink.bond",
-    otpProvider: async () => {
-      throw new Error("provider must not be called — no code input appeared");
-    },
+    context,
+    onLog: (m) => logs.push(m),
+    isStopped: () => false,
+  });
+  assert.equal(got.opened, true);
+  assert.equal(got.reason, "Settings opened — email change steps pending.");
+  assert.equal(settings.clicked, 1);
+  assert.ok(logs.some((m) => m.includes("https://muse.ai/")), "the same-page URL is logged");
+});
+
+test("openSettings: no Settings control → not opened, with a clear reason", async () => {
+  const root = new FakeEl({ tag: "div" });
+  const page = new FakePage(root, { url: "https://muse.ai/", bodyText: CHAT_TEXT });
+  const context = fakeContext([page]);
+  const got = await openSettings({
+    page,
+    context,
     onLog: () => {},
     isStopped: () => false,
   });
-  assert.equal(got.changed, false);
-  assert.match(got.reason, /No email field found in Settings/);
+  assert.equal(got.opened, false);
+  assert.match(got.reason, /Could not open Settings/);
+});
+
+test("openSettings: a Stop while waiting for the new tab throws stopped, promptly", async () => {
+  const root = new FakeEl({ tag: "div" });
+  const page = new FakePage(root, { url: "https://muse.ai/" });
+  const context = fakeContext([page]);
+  const settings = root.append(new FakeEl({ tag: "button", text: "Settings" }));
+  // Settings was clicked but no new tab ever appears.
+  settings.onClick = () => {};
+  page.setState("https://muse.ai/", CHAT_TEXT);
+  let stopped = false;
+  setTimeout(() => {
+    stopped = true;
+  }, 10);
+  const started = Date.now();
+  await assert.rejects(
+    () =>
+      openSettings({
+        page,
+        context,
+        onLog: () => {},
+        isStopped: () => stopped,
+        newPageTimeoutMs: 30000,
+      }),
+    (err) => {
+      assert.equal(err.code, "STOPPED");
+      return true;
+    }
+  );
+  assert.ok(Date.now() - started < 3000, "the wait aborted promptly on Stop instead of the 30s cap");
+  assert.equal(settings.clicked, 1, "Settings was still clicked before the stop");
+});
+
+// ---------- headed mode: the Settings hold ----------
+// After an account is created, headed mode holds the window open on
+// Settings so the mail can be changed right there — close the window
+// and the next account starts. A Stop ends the hold at once, and the
+// created account is still recorded (created_needs_email_change),
+// not lost as a "stopped" row.
+
+test("createAccount in headed mode: after Settings opens, the window is held open on Settings until it is closed", async () => {
+  const { page, sentAt } = signupFlow();
+  const logs = [];
+  const browser = new FakeBrowser(page); // stays connected: the hold waits
+  const provider = recordingProvider([], () => ({
+    code: "399912",
+    dateMs: sentAt() + 50,
+    from: "notification@email.meta.com",
+    subject: "Use code 399912 to log in",
+  }));
+  const restore = stubPlaywright(page, browser);
+  let pending;
+  try {
+    pending = createAccount({
+      ...SIGNUP_OPTS,
+      headed: true,
+      onLog: (m) => logs.push(m),
+      otpProvider: provider,
+    });
+    // Wait for the Settings hold line to appear while the hold runs.
+    const deadline = Date.now() + 30000;
+    while (!logs.some((m) => /Settings khuli hui hai/.test(m))) {
+      if (Date.now() > deadline) break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    const holdAt = logs.findIndex((m) => /Settings khuli hui hai/.test(m));
+    assert.ok(holdAt >= 0, "the Settings hold line was logged: " + JSON.stringify(logs));
+    assert.ok(logs.some((m) => /Settings opened/.test(m)), "Settings opened before the hold");
+    assert.equal(browser.closed, 0, "browser still open — the hold has not finished");
+    // Now close the window: the hold ends and the row comes back.
+    browser.disconnect();
+    const row = await pending;
+    assert.equal(row.status, "created_needs_email_change");
+    assert.equal(row.gmail, "hanzlahorror@gmail.com", "the account stays on the creation Gmail");
+    assert.equal(row.error, "Settings opened — email change steps pending.");
+    assert.equal(browser.closed, 1, "browser closed after the hold");
+  } finally {
+    // Never leave a headed hold hanging the file: if the flow is
+    // still in the hold, close the window so the run can finish.
+    if (browser.isConnected()) browser.disconnect();
+    if (pending) await pending.catch(() => {});
+    restore();
+  }
+});
+
+test("createAccount in headed mode: a Stop pressed during the Settings hold still records the created account", async () => {
+  const { page, sentAt } = signupFlow();
+  const logs = [];
+  const browser = new FakeBrowser(page); // stays connected: the hold waits
+  let stopped = false;
+  const provider = recordingProvider([], () => ({
+    code: "399912",
+    dateMs: sentAt() + 50,
+    from: "notification@email.meta.com",
+    subject: "Use code 399912 to log in",
+  }));
+  const restore = stubPlaywright(page, browser);
+  let pending;
+  try {
+    pending = createAccount({
+      ...SIGNUP_OPTS,
+      headed: true,
+      onLog: (m) => logs.push(m),
+      isStopped: () => stopped,
+      otpProvider: provider,
+    });
+    // Wait for the Settings hold line, then press Stop.
+    const deadline = Date.now() + 30000;
+    while (!logs.some((m) => /Settings khuli hui hai/.test(m))) {
+      if (Date.now() > deadline) break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.ok(logs.some((m) => /Settings khuli hui hai/.test(m)), "the hold started: " + JSON.stringify(logs));
+    stopped = true;
+    const started = Date.now();
+    const row = await pending;
+    assert.ok(Date.now() - started < 3000, "the hold aborted promptly on Stop instead of waiting 5 minutes");
+    assert.equal(row.status, "created_needs_email_change", "the created account is recorded, not lost as stopped");
+    assert.ok(row.createdAt, "createdAt recorded — the account exists");
+    assert.equal(browser.closed, 1, "browser closed after the stopped hold");
+  } finally {
+    if (browser.isConnected()) browser.disconnect();
+    if (pending) await pending.catch(() => {});
+    restore();
+  }
 });
