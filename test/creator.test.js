@@ -2068,6 +2068,178 @@ test("createAccount: an existing-account screen after the code clicks Continue, 
   }
 });
 
+// ---------- already logged in: the chat is already loaded ----------
+
+test("createAccount: the chat already loaded at open (Gmail already logged in) opens Settings only, status already_logged_in", async () => {
+  // The live run, 2026-12-03 (account 1/100): muse.ai opened
+  // straight into the chat — the creation Gmail already has an
+  // account and is logged in. There is no signup form to fill, and
+  // no new account is created, so the whole signup is skipped,
+  // Settings is opened only, and the row says already_logged_in
+  // with NO createdAt (never a fake one) — and no OTP is fetched.
+  const { page, root } = loginPage();
+  const settings = landOnChat(page, root);
+  const logs = [];
+  let otpCalls = 0;
+  const provider = async () => {
+    otpCalls++;
+    throw new Error("OTP must not be fetched for an already-logged-in account");
+  };
+  const restore = stubPlaywright(page);
+  try {
+    const row = await createAccount({ ...SIGNUP_OPTS, onLog: (m) => logs.push(m), otpProvider: provider });
+    assert.equal(settings.clicked, 1, "Settings was clicked — the open-Settings step runs for the already-logged-in account");
+    assert.ok(logs.some((m) => /Already logged in — the chat is loaded/.test(m)), "the already-logged-in path was logged");
+    assert.ok(logs.some((m) => /Settings opened/.test(m)), "Settings opened");
+    assert.equal(row.status, "already_logged_in");
+    assert.equal(row.createdAt, null, "no createdAt — no new account was created");
+    assert.ok(row.accessedAt, "accessedAt recorded");
+    assert.equal(row.error, "");
+    assert.equal(row.gmail, "hanzlahorror@gmail.com", "the account stays on the creation Gmail");
+    assert.equal(row.signupGmail, "hanzlahorror@gmail.com");
+    assert.equal(otpCalls, 0, "no OTP fetched — the signup never started");
+  } finally {
+    restore();
+  }
+});
+
+test("createAccount: the chat loading right after the email submit opens Settings only, status already_logged_in", async () => {
+  // The email is submitted and the chat loads instead of the code
+  // entry: the Gmail already has an account. The signup is skipped
+  // from here, Settings opens only, no OTP is fetched, no createdAt.
+  const { page, root, form, cont } = loginPage();
+  let settings = null;
+  cont.onClick = () => {
+    form.replaceChildren();
+    settings = landOnChat(page, root);
+  };
+  const logs = [];
+  let otpCalls = 0;
+  const provider = async () => {
+    otpCalls++;
+    throw new Error("OTP must not be fetched for an already-logged-in account");
+  };
+  const restore = stubPlaywright(page);
+  try {
+    const row = await createAccount({ ...SIGNUP_OPTS, onLog: (m) => logs.push(m), otpProvider: provider });
+    assert.ok(settings, "the chat landed after the submit");
+    assert.equal(settings.clicked, 1, "Settings was clicked");
+    assert.ok(logs.some((m) => /Already logged in — the chat loaded after the email submit/.test(m)), "the already-logged-in path was logged");
+    assert.equal(row.status, "already_logged_in");
+    assert.equal(row.createdAt, null, "no createdAt — no new account was created");
+    assert.ok(row.accessedAt, "accessedAt recorded");
+    assert.equal(row.error, "");
+    assert.equal(otpCalls, 0, "no OTP fetched — the code step never ran");
+  } finally {
+    restore();
+  }
+});
+
+test("createAccount: the chat loading while the code entry is waited for opens Settings only, status already_logged_in", async () => {
+  // Same already-logged-in outcome via the second site: the code
+  // entry never appears, the chat lands mid-wait instead. The wait
+  // times out (20s — waitForCodeInput's fixed timeout), the
+  // re-snapshot sees the chat, and the signup is skipped the same
+  // way: Settings only, no createdAt, no OTP.
+  const { page, root, form, cont } = loginPage();
+  let settings = null;
+  cont.onClick = () => {
+    setTimeout(() => {
+      form.replaceChildren();
+      settings = landOnChat(page, root);
+    }, 1500);
+  };
+  const logs = [];
+  let otpCalls = 0;
+  const provider = async () => {
+    otpCalls++;
+    throw new Error("OTP must not be fetched for an already-logged-in account");
+  };
+  const restore = stubPlaywright(page);
+  try {
+    const row = await createAccount({ ...SIGNUP_OPTS, onLog: (m) => logs.push(m), otpProvider: provider });
+    assert.ok(settings, "the chat landed during the code-entry wait");
+    assert.equal(settings.clicked, 1, "Settings was clicked");
+    assert.ok(logs.some((m) => /Already logged in — the chat loaded while waiting for the code entry/.test(m)), "the already-logged-in path was logged");
+    assert.equal(row.status, "already_logged_in");
+    assert.equal(row.createdAt, null, "no createdAt — no new account was created");
+    assert.ok(row.accessedAt, "accessedAt recorded");
+    assert.equal(row.error, "");
+    assert.equal(otpCalls, 0, "no OTP fetched — the code step never ran");
+  } finally {
+    restore();
+  }
+});
+
+test("createAccount: an existing-account screen at open clicks Continue and, once the chat loads, opens Settings only", async () => {
+  // muse.ai opens on the "account already exists" screen (no signup
+  // form): Continue — never "Create new account" — and once the
+  // chat loads, the signup is skipped the same way: Settings only,
+  // status already_logged_in, no createdAt, no OTP.
+  const { page, root } = loginPage();
+  const existing = existingAccountFormEl();
+  root.replaceChildren(existing.form);
+  page.setState("https://muse.ai/", EXISTING_ACCOUNT_TEXT);
+  let settings = null;
+  existing.cont.onClick = () => {
+    root.replaceChildren();
+    settings = landOnChat(page, root);
+  };
+  const logs = [];
+  let otpCalls = 0;
+  const provider = async () => {
+    otpCalls++;
+    throw new Error("OTP must not be fetched for an already-logged-in account");
+  };
+  const restore = stubPlaywright(page);
+  try {
+    const row = await createAccount({ ...SIGNUP_OPTS, onLog: (m) => logs.push(m), otpProvider: provider });
+    assert.equal(existing.cont.clicked, 1, "Continue was clicked once");
+    assert.equal(existing.createNew.clicked, 0, "Create new account was NEVER clicked");
+    assert.ok(logs.some((m) => /Account already exists — continuing/.test(m)), "the existing-account screen was logged");
+    assert.ok(settings, "the chat landed after Continue");
+    assert.equal(settings.clicked, 1, "Settings was clicked");
+    assert.equal(row.status, "already_logged_in");
+    assert.equal(row.createdAt, null, "no createdAt — no new account was created");
+    assert.ok(row.accessedAt, "accessedAt recorded");
+    assert.equal(row.error, "");
+    assert.equal(otpCalls, 0, "no OTP fetched — the signup never started");
+  } finally {
+    restore();
+  }
+});
+
+test("createAccount: already logged in and already on the target mail skips Settings but still says already_logged_in, never created", async () => {
+  // The same-mail skip must not swallow the already-logged-in
+  // case: the account is already on the target mail, so Settings
+  // is pointless — but the row must still say already_logged_in
+  // (no new account was created), never "created".
+  const { page, root } = loginPage();
+  const settings = landOnChat(page, root);
+  const logs = [];
+  const restore = stubPlaywright(page);
+  try {
+    const row = await createAccount({
+      ...SIGNUP_OPTS,
+      domainMail: "hanzlahorror@gmail.com",
+      onLog: (m) => logs.push(m),
+      otpProvider: async () => {
+        throw new Error("OTP must not be fetched for an already-logged-in account");
+      },
+    });
+    assert.ok(logs.some((m) => /already on the target mail/.test(m)), "the same-mail skip was logged");
+    assert.equal(settings.clicked, 0, "Settings was not opened — nothing to change");
+    assert.ok(!logs.some((m) => /Settings opened/.test(m)), "Settings was not opened");
+    assert.equal(row.status, "already_logged_in", "never 'created' — no new account was created");
+    assert.equal(row.createdAt, null, "no createdAt");
+    assert.ok(row.accessedAt, "accessedAt recorded");
+    assert.equal(row.error, "");
+    assert.equal(row.gmail, "hanzlahorror@gmail.com");
+  } finally {
+    restore();
+  }
+});
+
 test("createAccount: after the code, the activation (name-choice) view is the logged-in chat — Settings opened, no 30s unknown poll", async () => {
   // The live 20:46 run (Hanzla, 1 Dec 2026): after the code the
   // page went straight to the activation view — no
