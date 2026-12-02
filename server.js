@@ -8,14 +8,14 @@
  *
  * The batch reads its mails from email.txt in this folder (one mail
  * per line — the TARGET muse-mails). Every account is created with
- * a DIFFERENT variant of the creation Gmail (one per account, in
- * order, from gmail-variants.txt — dot- and plus-trick spellings of
- * hanzlahorror@gmail.com; all mail lands in the one inbox, and its
- * signup OTPs are read through the creator Gmail connect on the
- * webpage), then its email is changed to the next muse-mail from
- * email.txt (the confirmation OTP comes from the OTP inbox —
- * hazzimasood@gmail.com, connected on the webpage once, where the
- * muse-mails forward).
+ * the SAME plain creation Gmail (CREATOR_GMAIL —
+ * hanzlahorror@gmail.com; signup with a variant of it does not
+ * work), then Settings is opened after the chat loads, so the mail
+ * can be changed to the next muse-mail from email.txt (Hanzla does
+ * the change himself for now — he will dictate the steps later).
+ * Signup OTPs are read through the creator Gmail connect on the
+ * webpage; the OTP inbox (hazzimasood@gmail.com, where the
+ * muse-mails forward) stays connected for the mail-change steps.
  *
  * API:
  *   GET  /                        — the control page
@@ -42,7 +42,6 @@ const { Runner, CREATE_GAP_MIN_MS, CREATE_GAP_MAX_MS } = require("./lib/runner")
 const gmailLib = require("./lib/gmail");
 const resultsLib = require("./lib/results");
 const emailListLib = require("./lib/emaillist");
-const gmailVariantsLib = require("./lib/gmailvariants");
 const { parseCountryList, readLocations } = require("./lib/vpn");
 
 const PORT = parseInt(process.env.CREATOR_PORT || "8787", 10);
@@ -155,15 +154,6 @@ const server = http.createServer(async (req, res) => {
       let emails;
       try {
         emails = emailListLib.readEmailList();
-      } catch (err) {
-        sendJson(res, 400, { error: err.message });
-        return;
-      }
-      // One Gmail variant per account, from gmail-variants.txt.
-      // Missing/empty/invalid file = 400 as well — a run without
-      // variants cannot create anything.
-      try {
-        gmailVariantsLib.readGmailVariants();
       } catch (err) {
         sendJson(res, 400, { error: err.message });
         return;
@@ -303,14 +293,7 @@ if (require.main === module) {
       console.log(`📧 Mails: ${err.message}`);
     }
     console.log(`📁 Results: data/results.json (import into the panel later)`);
-    console.log(`👤 Creation Gmail: ${process.env.CREATOR_GMAIL || "hanzlahorror@gmail.com"} (every account is created with a different variant of this Gmail, then switched to the next muse-mail)`);
-    try {
-      const variants = gmailVariantsLib.readGmailVariants();
-      const status = runner.variantListStatus();
-      console.log(`📧 Gmail variants: gmail-variants.txt (${variants.length} variant(s) — ${status.remaining} unused)`);
-    } catch (err) {
-      console.log(`📧 Gmail variants: ${err.message}`);
-    }
+    console.log(`👤 Creation Gmail: ${process.env.CREATOR_GMAIL || "hanzlahorror@gmail.com"} (every account signs up with this Gmail; Settings opens after the chat loads so the mail can be changed to the next muse-mail)`);
     console.log(`📬 OTP inbox: ${process.env.FORWARD_GMAIL || "(FORWARD_GMAIL not set in .env — connect the inbox on the page)"}`);
     if (!process.env.SURFSHARK_USER || !process.env.SURFSHARK_PASS) {
       console.warn("⚠️  SURFSHARK_USER / SURFSHARK_PASS are not set — add them to .env before creating.");
