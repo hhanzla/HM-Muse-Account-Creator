@@ -230,6 +230,7 @@
     </div>
   </main>
 </div>
+
 <script>
 const $ = (id) => document.getElementById(id);
 const logEl = $("log"), formErr = $("form-err");
@@ -298,6 +299,7 @@ async function fetchStatus() {
     }
   } catch (e) { /* server restarting — retry next poll */ }
 }
+
 function escapeHtml(s) {
   return String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
