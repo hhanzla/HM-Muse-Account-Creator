@@ -106,6 +106,10 @@ class FakeEl {
   click() {
     this.clicked++;
     if (this.onClick) this.onClick(this);
+    // A real DOM click bubbles: clicking a label inside a row
+    // also fires the row's handler (the Settings rows are divs
+    // whose label is a nested span — 3 Dec 2026).
+    if (this.parent) this.parent.click();
   }
   fill(v) {
     this.value = v;
@@ -522,7 +526,7 @@ test("waitForCodeInput: when the re-click does not advance the form, Enter is st
   const emailInput = await findEmailInput(page);
   const clicked = await submitFormForInput(page, emailInput, SUBMIT_RE);
   assert.equal(clicked, "Continue");
-  const found = await waitForCodeInput(page, emailInput, {
+const found = await waitForCodeInput(page, emailInput, {
     submittedLabel: clicked,
     resubmit: () => submitFormForInput(page, emailInput, SUBMIT_RE),
     timeoutMs: 1000,
@@ -1564,9 +1568,9 @@ function signupFlowWithProfile({ profileStuck = false, profileSlowMs = 0, profil
           root.replaceChildren();
           page.setState("https://muse.ai/", WAITLIST_TEXT);
         }, profileSlowMs + profileCreatingMs);
-        }
-      };
-    }
+      }
+    };
+  }
   return { page, root, prof, sentAt: () => sentAt };
 }
 
@@ -2794,7 +2798,7 @@ test("waitForExistingAccountAdvance: a 'can't create' popup fails the mail with 
       assert.equal(err.code, "CANT_CREATE");
       return true;
     }
-  );
+    );
   assert.ok(Date.now() - started < 5000, "fails on the first iteration, not after the window");
   assert.equal(ok.clicked, 1, "OK was clicked once");
 });
@@ -3121,7 +3125,7 @@ test("openSettings: Ctrl+, opens the Settings panel on the same page — opened,
   });
   assert.equal(got.opened, true);
   assert.equal(got.reason, "Settings opened — email change steps pending.");
-  assert.deepEqual(pressed, ["Control+,"]);
+  assert.deepEqual(pressed, ["Control+," ]);
   assert.equal(settings.clicked, 0, "the Settings control was never clicked");
   assert.ok(logs.some((m) => m.includes("https://muse.ai/")), "the URL is logged");
 });
@@ -3148,7 +3152,7 @@ test("openSettings: Ctrl+, opens Accounts Center in a new tab — opened, URL lo
   });
   assert.equal(got.opened, true);
   assert.equal(got.reason, "Settings opened — email change steps pending.");
-  assert.deepEqual(pressed, ["Control+,"]);
+  assert.deepEqual(pressed, ["Control+," ]);
   assert.ok(
     logs.some((m) => m.includes("https://accountscenter.meta.com/profile")),
     "the Settings URL is logged: " + JSON.stringify(logs)
@@ -3176,7 +3180,7 @@ test("openSettings: Ctrl+, does nothing — falls back to the Settings control",
     newPageTimeoutMs: 50,
   });
   assert.equal(got.opened, true);
-  assert.deepEqual(pressed, ["Control+,"]);
+  assert.deepEqual(pressed, ["Control+," ]);
   assert.equal(settings.clicked, 1, "fell back to clicking the Settings control");
   assert.ok(logs.some((m) => m.includes("Ctrl+, did not open Settings")));
 });
@@ -3228,7 +3232,7 @@ test("openSettings: a Stop while waiting after the Ctrl+, shortcut throws stoppe
     }
   );
   assert.ok(Date.now() - started < 3000, "the wait aborted promptly on Stop instead of the 30s cap");
-  assert.deepEqual(pressed, ["Control+,"]);
+  assert.deepEqual(pressed, ["Control+," ]);
   assert.equal(settings.clicked, 0, "the click fallback never ran after the stop");
 });
 
@@ -3296,7 +3300,11 @@ const AC_DONE_TEXT = [
 // A fake Accounts Center tab whose views swap as the flow is
 // clicked through, like the real route changes (the URL moves with
 // each step). Returns the pages plus handles to assert on.
-function accountsCenterFlow({ otpCode = "123456", otpThrows = null } = {}) {
+// metaRow: how the Settings "Meta Account" row is built —
+// "role-button" (default: a div row with role=button, like the real
+// Settings row in the 3 Dec 2026 screenshot) or "plain-div" (a div
+// row with no role at all, for the text-row fallback).
+function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "role-button" } = {}) {
   const gmail = "hanzlahorror@gmail.com";
   const domainMail = "muse9xxxx@devlink.bond";
   const museRoot = new FakeEl({ tag: "div" });
@@ -3313,7 +3321,13 @@ function accountsCenterFlow({ otpCode = "123456", otpThrows = null } = {}) {
   const editBtn = new FakeEl({ tag: "button", text: "Add or edit contact info" });
   const rowBtn = new FakeEl({ tag: "button", text: gmail });
   const cardBtn = new FakeEl({ tag: "button", text: gmail + "\n1 profile" });
-  const metaBtn = new FakeEl({ tag: "button", text: "Meta Account" });
+  const metaRowEl = new FakeEl({
+    tag: "div",
+    attrs: metaRow === "role-button" ? { role: "button" } : {},
+    text: "Meta Account\nPassword, security, personal details",
+  });
+  metaRowEl.append(new FakeEl({ tag: "span", text: "Meta Account" }));
+  metaRowEl.append(new FakeEl({ tag: "span", text: "Password, security, personal details" }));
   const show = (url, text, els) => {
     acPage.setState(url, text);
     acRoot.replaceChildren(...els);
@@ -3325,8 +3339,8 @@ function accountsCenterFlow({ otpCode = "123456", otpThrows = null } = {}) {
   editBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_CONTACT_INFO_TEXT, [addNewBtn]);
   rowBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_DEFAULT_CONTACT_TEXT, [editBtn]);
   cardBtn.onClick = () => show("https://accountscenter.meta.com/account_overview", AC_YOUR_ACCOUNT_TEXT, [rowBtn]);
-  metaBtn.onClick = () => context.openTab(acPage);
-  museRoot.append(metaBtn);
+  metaRowEl.onClick = () => context.openTab(acPage);
+  museRoot.append(metaRowEl);
   musePage.setState("https://muse.ai/", SETTINGS_TEXT);
   show("https://accountscenter.meta.com/", AC_HOME_TEXT, [cardBtn]);
   const calls = [];
@@ -3335,7 +3349,7 @@ function accountsCenterFlow({ otpCode = "123456", otpThrows = null } = {}) {
     if (otpThrows) throw otpThrows;
     return { code: otpCode };
   };
-  return { page: musePage, context, acPage, gmail, domainMail, emailInput, codeInput, doneBtn, nextBtn, otpProvider, calls };
+  return { page: musePage, context, acPage, gmail, domainMail, emailInput, codeInput, doneBtn, nextBtn, metaRowEl, otpProvider, calls };
 }
 
 test("changeEmail: the full dictated flow adds the muse mail and clicks Done", async () => {
@@ -3361,6 +3375,46 @@ test("changeEmail: the full dictated flow adds the muse mail and clicks Done", a
     [{ inbox: "otp", address: f.domainMail, purpose: "email-change" }],
     "the code was fetched from the OTP inbox for the new mail"
   );
+});
+
+test("changeEmail: Meta Account as a plain div row (no role) — the text-row fallback clicks it", async () => {
+  const f = accountsCenterFlow({ metaRow: "plain-div" });
+  const got = await changeEmail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    otpProvider: f.otpProvider,
+    onLog: () => {},
+    isStopped: () => false,
+    newTabTimeoutMs: 1000,
+    stepTimeoutMs: 100,
+    pollMs: 5,
+  });
+  assert.equal(got.changed, true, "changed: " + JSON.stringify(got));
+  assert.equal(f.doneBtn.clicked, 1, "Done was clicked once — the flow ran to the end");
+  assert.equal(f.metaRowEl.clicked, 1, "the div row itself was clicked (via the bubbled label click)");
+});
+
+test("changeEmail: Meta Account appears late — the step waits instead of failing at once", async () => {
+  const f = accountsCenterFlow();
+  // The Settings panel is still rendering: the row is not there yet.
+  f.page._root.replaceChildren();
+  setTimeout(() => f.page._root.append(f.metaRowEl), 30);
+  const got = await changeEmail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    otpProvider: f.otpProvider,
+    onLog: () => {},
+    isStopped: () => false,
+    newTabTimeoutMs: 1000,
+    stepTimeoutMs: 500,
+    pollMs: 5,
+  });
+  assert.equal(got.changed, true, "changed: " + JSON.stringify(got));
+  assert.equal(f.doneBtn.clicked, 1, "Done was clicked once — the late row was still found");
 });
 
 test("changeEmail: no Meta Account control — fails fast, OTP never fetched", async () => {
