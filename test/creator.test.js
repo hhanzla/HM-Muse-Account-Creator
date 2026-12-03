@@ -398,7 +398,7 @@ test("submitFormForInput: the code form's own Verify submit is used", async () =
   const verify = form.append(new FakeEl({ tag: "button", attrs: { type: "submit" }, text: "Verify" }));
   const page = new FakePage(root, { url: "https://muse.ai/" });
   const found = await findCodeInput(page);
-  assert.ok(found, "code input found");
+assert.ok(found, "code input found");
   const clicked = await submitFormForInput(page, found.el, /confirm|verify|continue|submit/i);
   assert.equal(clicked, "Verify");
   assert.equal(verify.clicked, 1);
@@ -526,7 +526,7 @@ test("waitForCodeInput: when the re-click does not advance the form, Enter is st
   const emailInput = await findEmailInput(page);
   const clicked = await submitFormForInput(page, emailInput, SUBMIT_RE);
   assert.equal(clicked, "Continue");
-const found = await waitForCodeInput(page, emailInput, {
+  const found = await waitForCodeInput(page, emailInput, {
     submittedLabel: clicked,
     resubmit: () => submitFormForInput(page, emailInput, SUBMIT_RE),
     timeoutMs: 1000,
@@ -840,6 +840,12 @@ const SIGNUP_OPTS = {
   // with no Continue button at all (a Log-in entry button first)
   // waits at most 2s here, then carries on with the existing guards.
   continueTimeoutMs: 2000,
+  // Tests never burn the 60s production Meta Account wait either:
+  // every fake Settings panel has no Meta Account row, so a test
+  // that reaches the chat waits at most 100ms here. The long waits
+  // are covered by the changeEmail tests, which pass their own values.
+  metaTimeoutMs: 100,
+  stepTimeoutMs: 100,
 };
 
 test("createAccount: a code sent at submit time is picked (cutoff is before the submit)", async () => {
@@ -1592,7 +1598,7 @@ function signupFlowUnknownThenWaitlist({ unknownMs = 0, stuck = false } = {}) {
       setTimeout(() => page.setState("https://muse.ai/", WAITLIST_TEXT), unknownMs);
     }
   };
-  return { page, root, sentAt: () => sentAt };
+return { page, root, sentAt: () => sentAt };
 }
 
 test("createAccount: profile form after the code is filled, then the waitlist branch runs", async () => {
@@ -1992,7 +1998,7 @@ test("createAccount: a disclosure that does not advance after Continue fails wit
   const provider = recordingProvider([], () => ({
     code: "399912",
     dateMs: sentAt() + 50,
-    from: "notification@email.meta.com",
+from: "notification@email.meta.com",
     subject: "Use code 399912 to log in",
   }));
   const restore = stubPlaywright(page);
@@ -2392,7 +2398,7 @@ test("createAccount: a profile submit still showing 'Creating account…' waits 
       profilePollIntervalMs: 50,
       profilePollWindowMs: 5000,
     });
-    assert.ok(
+assert.ok(
       logs.some((m) => /Account is still being created — waiting… \(\d+s\/\d+s\)/.test(m)),
       "the poll waited out the mid-submit state"
     );
@@ -2792,13 +2798,13 @@ test("waitForExistingAccountAdvance: a 'can't create' popup fails the mail with 
         onLog: () => {},
         isStopped: () => false,
         intervalMs: 10,
-        windowMs: 30000,
+windowMs: 30000,
       }),
     (err) => {
       assert.equal(err.code, "CANT_CREATE");
       return true;
     }
-    );
+  );
   assert.ok(Date.now() - started < 5000, "fails on the first iteration, not after the window");
   assert.equal(ok.clicked, 1, "OK was clicked once");
 });
@@ -3125,7 +3131,7 @@ test("openSettings: Ctrl+, opens the Settings panel on the same page — opened,
   });
   assert.equal(got.opened, true);
   assert.equal(got.reason, "Settings opened — email change steps pending.");
-  assert.deepEqual(pressed, ["Control+," ]);
+  assert.deepEqual(pressed, ["Control+,"]);
   assert.equal(settings.clicked, 0, "the Settings control was never clicked");
   assert.ok(logs.some((m) => m.includes("https://muse.ai/")), "the URL is logged");
 });
@@ -3152,7 +3158,7 @@ test("openSettings: Ctrl+, opens Accounts Center in a new tab — opened, URL lo
   });
   assert.equal(got.opened, true);
   assert.equal(got.reason, "Settings opened — email change steps pending.");
-  assert.deepEqual(pressed, ["Control+," ]);
+  assert.deepEqual(pressed, ["Control+,"]);
   assert.ok(
     logs.some((m) => m.includes("https://accountscenter.meta.com/profile")),
     "the Settings URL is logged: " + JSON.stringify(logs)
@@ -3180,7 +3186,7 @@ test("openSettings: Ctrl+, does nothing — falls back to the Settings control",
     newPageTimeoutMs: 50,
   });
   assert.equal(got.opened, true);
-  assert.deepEqual(pressed, ["Control+," ]);
+  assert.deepEqual(pressed, ["Control+,"]);
   assert.equal(settings.clicked, 1, "fell back to clicking the Settings control");
   assert.ok(logs.some((m) => m.includes("Ctrl+, did not open Settings")));
 });
@@ -3192,7 +3198,7 @@ test("openSettings: no Settings control → not opened, with a clear reason", as
   const got = await openSettings({
     page,
     context,
-    onLog: () => {},
+onLog: () => {},
     isStopped: () => false,
   });
   assert.equal(got.opened, false);
@@ -3232,7 +3238,7 @@ test("openSettings: a Stop while waiting after the Ctrl+, shortcut throws stoppe
     }
   );
   assert.ok(Date.now() - started < 3000, "the wait aborted promptly on Stop instead of the 30s cap");
-  assert.deepEqual(pressed, ["Control+," ]);
+  assert.deepEqual(pressed, ["Control+,"]);
   assert.equal(settings.clicked, 0, "the click fallback never ran after the stop");
 });
 
@@ -3302,8 +3308,12 @@ const AC_DONE_TEXT = [
 // each step). Returns the pages plus handles to assert on.
 // metaRow: how the Settings "Meta Account" row is built —
 // "role-button" (default: a div row with role=button, like the real
-// Settings row in the 3 Dec 2026 screenshot) or "plain-div" (a div
-// row with no role at all, for the text-row fallback).
+// Settings row in the 3 Dec 2026 screenshot), "plain-div" (a div
+// row with no role at all, for the text-row fallback), or
+// "subtitle-only" (a div row whose only text is the subtitle
+// "Password, security, personal details" — the live 3 Dec 23:08
+// screenshot, where the subtitle was visible while the title was
+// still loading).
 function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "role-button" } = {}) {
   const gmail = "hanzlahorror@gmail.com";
   const domainMail = "muse9xxxx@devlink.bond";
@@ -3324,10 +3334,14 @@ function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "r
   const metaRowEl = new FakeEl({
     tag: "div",
     attrs: metaRow === "role-button" ? { role: "button" } : {},
-    text: "Meta Account\nPassword, security, personal details",
+    text: metaRow === "subtitle-only" ? "Password, security, personal details" : "Meta Account\nPassword, security, personal details",
   });
-  metaRowEl.append(new FakeEl({ tag: "span", text: "Meta Account" }));
-  metaRowEl.append(new FakeEl({ tag: "span", text: "Password, security, personal details" }));
+  if (metaRow === "subtitle-only") {
+    metaRowEl.append(new FakeEl({ tag: "span", text: "Password, security, personal details" }));
+  } else {
+    metaRowEl.append(new FakeEl({ tag: "span", text: "Meta Account" }));
+    metaRowEl.append(new FakeEl({ tag: "span", text: "Password, security, personal details" }));
+  }
   const show = (url, text, els) => {
     acPage.setState(url, text);
     acRoot.replaceChildren(...els);
@@ -3417,6 +3431,51 @@ test("changeEmail: Meta Account appears late — the step waits instead of faili
   assert.equal(f.doneBtn.clicked, 1, "Done was clicked once — the late row was still found");
 });
 
+test("changeEmail: Meta Account appears very late — step 1 waits its own 60s timeout, not the step timeout", async () => {
+  const f = accountsCenterFlow();
+  // The Settings panel is still loading: the row shows up 200ms in —
+  // long after the 100ms step timeout — but inside the 1000ms Meta
+  // Account wait, so the flow must still run to the end. (Live
+  // 3 Dec 23:08: the popup was still loading when the 5s wait gave up.)
+  f.page._root.replaceChildren();
+  setTimeout(() => f.page._root.append(f.metaRowEl), 200);
+  const got = await changeEmail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    otpProvider: f.otpProvider,
+    onLog: () => {},
+    isStopped: () => false,
+    newTabTimeoutMs: 1000,
+    stepTimeoutMs: 100,
+    metaTimeoutMs: 1000,
+    pollMs: 5,
+  });
+  assert.equal(got.changed, true, "changed: " + JSON.stringify(got));
+  assert.equal(f.doneBtn.clicked, 1, "Done was clicked once — the late row was still found");
+});
+
+test("changeEmail: Meta Account row found by its subtitle when the title never renders", async () => {
+  const f = accountsCenterFlow({ metaRow: "subtitle-only" });
+  const got = await changeEmail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    otpProvider: f.otpProvider,
+    onLog: () => {},
+    isStopped: () => false,
+    newTabTimeoutMs: 1000,
+    stepTimeoutMs: 100,
+    metaTimeoutMs: 1000,
+    pollMs: 5,
+  });
+  assert.equal(got.changed, true, "changed: " + JSON.stringify(got));
+  assert.equal(f.doneBtn.clicked, 1, "Done was clicked once — the flow ran to the end");
+  assert.equal(f.metaRowEl.clicked, 1, "the subtitle row itself was clicked");
+});
+
 test("changeEmail: no Meta Account control — fails fast, OTP never fetched", async () => {
   const root = new FakeEl({ tag: "div" });
   const page = new FakePage(root, { url: "https://muse.ai/" });
@@ -3437,6 +3496,7 @@ test("changeEmail: no Meta Account control — fails fast, OTP never fetched", a
     isStopped: () => false,
     newTabTimeoutMs: 100,
     stepTimeoutMs: 50,
+    metaTimeoutMs: 50,
     pollMs: 5,
   });
   assert.equal(got.changed, false);
