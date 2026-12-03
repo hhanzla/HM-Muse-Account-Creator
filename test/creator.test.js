@@ -1567,7 +1567,6 @@ function signupFlowWithProfile({ profileStuck = false, profileSlowMs = 0, profil
         }
       };
     }
-  }
   return { page, root, prof, sentAt: () => sentAt };
 }
 
@@ -1798,6 +1797,7 @@ test("createAccount: a profile form that does not advance fails with the profile
     code: "399912",
     dateMs: sentAt() + 50,
     from: "notification@email.meta.com",
+    subject: "Use code 399912 to log in",
   }));
   const restore = stubPlaywright(page);
   try {
