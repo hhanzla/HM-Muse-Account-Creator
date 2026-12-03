@@ -29,6 +29,7 @@ const {
   createAccount,
   bypassWaitlist,
   openSettings,
+  changeEmail,
   findEmailInput,
   findCodeInput,
   findProfileForm,
@@ -813,9 +814,8 @@ function signupFlow() {
 // The real provider's contract, reduced: apply the stale-code filter
 // to one candidate mail and throw when nothing passes it. Records
 // every call's inbox + address so tests can assert which inbox a
-// step read from (signup = "creator"; "otp" is the forward inbox,
-// unused by the engine now — the mail change happens in Settings,
-// by hand for now).
+// step read from (signup = "creator"; the mail change reads the
+// code from "otp", the forward inbox for the new mail).
 function recordingProvider(seen, makeMail) {
   return async ({ inbox, address, after }) => {
     seen.push({ after: new Date(after), inbox, address });
@@ -852,7 +852,9 @@ test("createAccount: a code sent at submit time is picked (cutoff is before the 
     const row = await createAccount({ ...SIGNUP_OPTS, otpProvider: provider });
     // Signup completed (the code was accepted); Settings then opens
     // after the chat loads and the account stays on the creation
-    // Gmail — the mail change happens in Settings, by hand for now.
+    // Gmail — the fake Settings has no Meta Account control, so
+    // the automated change fails fast and the account stays on
+    // the creation Gmail.
     assert.equal(row.status, "created_needs_email_change");
     assert.equal(row.gmail, "hanzlahorror@gmail.com", "the account stays on the creation Gmail");
     assert.equal(row.signupGmail, "hanzlahorror@gmail.com", "the signup Gmail is recorded on the row");
@@ -1562,8 +1564,9 @@ function signupFlowWithProfile({ profileStuck = false, profileSlowMs = 0, profil
           root.replaceChildren();
           page.setState("https://muse.ai/", WAITLIST_TEXT);
         }, profileSlowMs + profileCreatingMs);
-      }
-    };
+        }
+      };
+    }
   }
   return { page, root, prof, sentAt: () => sentAt };
 }
@@ -1795,7 +1798,6 @@ test("createAccount: a profile form that does not advance fails with the profile
     code: "399912",
     dateMs: sentAt() + 50,
     from: "notification@email.meta.com",
-    subject: "Use code 399912 to log in",
   }));
   const restore = stubPlaywright(page);
   try {
@@ -3026,9 +3028,13 @@ test("createAccount: a chat with no Settings control keeps the account on the cr
 // ---------- openSettings (Settings only — no email change) ----------
 // Hanzla, 2 Dec 2026: after an account is created the engine only
 // OPENS Settings (Meta Accounts Center) — the mail change happens
-// there, by hand for now. openSettings clicks the chat's Settings
-// control, follows the new tab when one opens, logs the URL, and
-// never fills or submits anything.
+// there, by hand for now. Hanzla, 3 Dec 2026: the Settings control
+// lives inside the 3-lines menu, so openSettings triggers the
+// menu's own shortcut, Ctrl+,, first (the activation view has no
+// visible Settings control to click), and falls back to clicking
+// the Settings control when the shortcut opens nothing. It follows
+// the new tab when one opens, logs the URL, and never fills or
+// submits anything.
 
 // A fake browser context: pages() returns a FRESH array each call
 // (like real Playwright — openSettings snapshots the list before the
@@ -3091,6 +3097,90 @@ test("openSettings: no new tab — Settings opens on the same page", async () =>
   assert.ok(logs.some((m) => m.includes("https://muse.ai/")), "the same-page URL is logged");
 });
 
+test("openSettings: Ctrl+, opens the Settings panel on the same page — opened, shortcut used, control never clicked", async () => {
+  const root = new FakeEl({ tag: "div" });
+  const page = new FakePage(root, { url: "https://muse.ai/" });
+  const context = fakeContext([page]);
+  // A Settings control exists in the DOM, but the shortcut must win —
+  // the click fallback must never run.
+  const settings = root.append(new FakeEl({ tag: "button", text: "Settings" }));
+  settings.onClick = () => page.setState("https://muse.ai/", SETTINGS_TEXT);
+  page.setState("https://muse.ai/", CHAT_TEXT);
+  const pressed = [];
+  page.keyboard.press = async (key) => {
+    pressed.push(key);
+    page.setState("https://muse.ai/", SETTINGS_TEXT);
+  };
+  const logs = [];
+  const got = await openSettings({
+    page,
+    context,
+    onLog: (m) => logs.push(m),
+    isStopped: () => false,
+    shortcutTimeoutMs: 1000,
+  });
+  assert.equal(got.opened, true);
+  assert.equal(got.reason, "Settings opened — email change steps pending.");
+  assert.deepEqual(pressed, ["Control+,"]);
+  assert.equal(settings.clicked, 0, "the Settings control was never clicked");
+  assert.ok(logs.some((m) => m.includes("https://muse.ai/")), "the URL is logged");
+});
+
+test("openSettings: Ctrl+, opens Accounts Center in a new tab — opened, URL logged", async () => {
+  const root = new FakeEl({ tag: "div" });
+  const page = new FakePage(root, { url: "https://muse.ai/" });
+  const accountsRoot = new FakeEl({ tag: "div" });
+  const accountsPage = new FakePage(accountsRoot, { url: "https://accountscenter.meta.com/profile" });
+  const context = fakeContext([page]);
+  const pressed = [];
+  page.keyboard.press = async (key) => {
+    pressed.push(key);
+    context.openTab(accountsPage);
+  };
+  page.setState("https://muse.ai/", CHAT_TEXT);
+  const logs = [];
+  const got = await openSettings({
+    page,
+    context,
+    onLog: (m) => logs.push(m),
+    isStopped: () => false,
+    shortcutTimeoutMs: 1000,
+  });
+  assert.equal(got.opened, true);
+  assert.equal(got.reason, "Settings opened — email change steps pending.");
+  assert.deepEqual(pressed, ["Control+,"]);
+  assert.ok(
+    logs.some((m) => m.includes("https://accountscenter.meta.com/profile")),
+    "the Settings URL is logged: " + JSON.stringify(logs)
+  );
+});
+
+test("openSettings: Ctrl+, does nothing — falls back to the Settings control", async () => {
+  const root = new FakeEl({ tag: "div" });
+  const page = new FakePage(root, { url: "https://muse.ai/" });
+  const context = fakeContext([page]);
+  const settings = root.append(new FakeEl({ tag: "button", text: "Settings" }));
+  settings.onClick = () => page.setState("https://muse.ai/", SETTINGS_TEXT);
+  page.setState("https://muse.ai/", CHAT_TEXT);
+  const pressed = [];
+  page.keyboard.press = async (key) => {
+    pressed.push(key);
+  };
+  const logs = [];
+  const got = await openSettings({
+    page,
+    context,
+    onLog: (m) => logs.push(m),
+    isStopped: () => false,
+    shortcutTimeoutMs: 50,
+    newPageTimeoutMs: 50,
+  });
+  assert.equal(got.opened, true);
+  assert.deepEqual(pressed, ["Control+,"]);
+  assert.equal(settings.clicked, 1, "fell back to clicking the Settings control");
+  assert.ok(logs.some((m) => m.includes("Ctrl+, did not open Settings")));
+});
+
 test("openSettings: no Settings control → not opened, with a clear reason", async () => {
   const root = new FakeEl({ tag: "div" });
   const page = new FakePage(root, { url: "https://muse.ai/", bodyText: CHAT_TEXT });
@@ -3105,14 +3195,19 @@ test("openSettings: no Settings control → not opened, with a clear reason", as
   assert.match(got.reason, /Could not open Settings/);
 });
 
-test("openSettings: a Stop while waiting for the new tab throws stopped, promptly", async () => {
+test("openSettings: a Stop while waiting after the Ctrl+, shortcut throws stopped, promptly", async () => {
   const root = new FakeEl({ tag: "div" });
   const page = new FakePage(root, { url: "https://muse.ai/" });
   const context = fakeContext([page]);
   const settings = root.append(new FakeEl({ tag: "button", text: "Settings" }));
-  // Settings was clicked but no new tab ever appears.
+  // The shortcut never opens Settings, and the Stop lands during the
+  // wait after it — the click fallback must never run.
   settings.onClick = () => {};
   page.setState("https://muse.ai/", CHAT_TEXT);
+  const pressed = [];
+  page.keyboard.press = async (key) => {
+    pressed.push(key);
+  };
   let stopped = false;
   setTimeout(() => {
     stopped = true;
@@ -3125,7 +3220,7 @@ test("openSettings: a Stop while waiting for the new tab throws stopped, promptl
         context,
         onLog: () => {},
         isStopped: () => stopped,
-        newPageTimeoutMs: 30000,
+        shortcutTimeoutMs: 30000,
       }),
     (err) => {
       assert.equal(err.code, "STOPPED");
@@ -3133,7 +3228,186 @@ test("openSettings: a Stop while waiting for the new tab throws stopped, promptl
     }
   );
   assert.ok(Date.now() - started < 3000, "the wait aborted promptly on Stop instead of the 30s cap");
-  assert.equal(settings.clicked, 1, "Settings was still clicked before the stop");
+  assert.deepEqual(pressed, ["Control+,"]);
+  assert.equal(settings.clicked, 0, "the click fallback never ran after the stop");
+});
+
+// ---------- changeEmail: Meta Accounts Center mail change ----------
+// Hanzla's dictated steps (3 Dec 2026): Settings -> "Meta Account"
+// (new tab) -> profile card -> email row -> "Add or edit contact
+// info" -> "Add new contact info" -> "Add email" -> enter the muse
+// mail -> Next -> paste the code -> Done.
+
+const AC_HOME_TEXT = [
+  "Meta Account",
+  "Home",
+  "Manage your settings across your profiles and Meta devices all in one place.",
+  "hanzlahorror@gmail.com",
+  "1 profile",
+  "Meta Security Checkup",
+  "More from Meta",
+].join("\n");
+const AC_YOUR_ACCOUNT_TEXT = [
+  "Your account",
+  "hanzlahorror@gmail.com",
+  "This is your default contact info. It helps you recognize your account.",
+  "Friday",
+  "Muse",
+  "Add more",
+].join("\n");
+const AC_DEFAULT_CONTACT_TEXT = [
+  "Default contact info",
+  "Use this to recognize your account across Meta apps. Changing your default won't change how you get notifications or log in.",
+  "Preview",
+  "Meta Account",
+  "hanzlahorror@gmail.com",
+  "Default",
+  "hanzlahorror@gmail.com",
+  "Add or edit contact info",
+].join("\n");
+const AC_CONTACT_INFO_TEXT = [
+  "Contact info",
+  "Use this info to log in or recover your profiles and devices in this Meta Account.",
+  "hanzlahorror@gmail.com",
+  "See notification preferences",
+  "Add new contact info",
+].join("\n");
+const AC_MENU_TEXT = ["Add mobile number", "Add email"].join("\n");
+const AC_ADD_EMAIL_TEXT = [
+  "Add email",
+  "You can use this email to access any profiles or devices in this Meta Account.",
+  "Enter email",
+  "Next",
+].join("\n");
+const AC_CODE_TEXT = [
+  "Enter the code",
+  "We sent a code to muse9xxxx@devlink.bond",
+  "Done",
+].join("\n");
+const AC_DONE_TEXT = [
+  "Contact info",
+  "Use this info to log in or recover your profiles and devices in this Meta Account.",
+  "hanzlahorror@gmail.com",
+  "muse9xxxx@devlink.bond",
+  "See notification preferences",
+  "Add new contact info",
+].join("\n");
+
+// A fake Accounts Center tab whose views swap as the flow is
+// clicked through, like the real route changes (the URL moves with
+// each step). Returns the pages plus handles to assert on.
+function accountsCenterFlow({ otpCode = "123456", otpThrows = null } = {}) {
+  const gmail = "hanzlahorror@gmail.com";
+  const domainMail = "muse9xxxx@devlink.bond";
+  const museRoot = new FakeEl({ tag: "div" });
+  const musePage = new FakePage(museRoot, { url: "https://muse.ai/" });
+  const acRoot = new FakeEl({ tag: "div" });
+  const acPage = new FakePage(acRoot, { url: "https://accountscenter.meta.com/" });
+  const context = fakeContext([musePage]);
+  const emailInput = new FakeEl({ tag: "input", attrs: { type: "email", placeholder: "Enter email" } });
+  const codeInput = new FakeEl({ tag: "input", attrs: { inputmode: "numeric" } });
+  const doneBtn = new FakeEl({ tag: "button", text: "Done" });
+  const nextBtn = new FakeEl({ tag: "button", text: "Next" });
+  const addEmailBtn = new FakeEl({ tag: "button", text: "Add email" });
+  const addNewBtn = new FakeEl({ tag: "button", text: "Add new contact info" });
+  const editBtn = new FakeEl({ tag: "button", text: "Add or edit contact info" });
+  const rowBtn = new FakeEl({ tag: "button", text: gmail });
+  const cardBtn = new FakeEl({ tag: "button", text: gmail + "\n1 profile" });
+  const metaBtn = new FakeEl({ tag: "button", text: "Meta Account" });
+  const show = (url, text, els) => {
+    acPage.setState(url, text);
+    acRoot.replaceChildren(...els);
+  };
+  doneBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_DONE_TEXT, []);
+  nextBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_CODE_TEXT, [codeInput, doneBtn]);
+  addEmailBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_ADD_EMAIL_TEXT, [emailInput, nextBtn]);
+  addNewBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_MENU_TEXT, [addEmailBtn]);
+  editBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_CONTACT_INFO_TEXT, [addNewBtn]);
+  rowBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_DEFAULT_CONTACT_TEXT, [editBtn]);
+  cardBtn.onClick = () => show("https://accountscenter.meta.com/account_overview", AC_YOUR_ACCOUNT_TEXT, [rowBtn]);
+  metaBtn.onClick = () => context.openTab(acPage);
+  museRoot.append(metaBtn);
+  musePage.setState("https://muse.ai/", SETTINGS_TEXT);
+  show("https://accountscenter.meta.com/", AC_HOME_TEXT, [cardBtn]);
+  const calls = [];
+  const otpProvider = async ({ inbox, address, after, purpose }) => {
+    calls.push({ inbox, address, purpose });
+    if (otpThrows) throw otpThrows;
+    return { code: otpCode };
+  };
+  return { page: musePage, context, acPage, gmail, domainMail, emailInput, codeInput, doneBtn, nextBtn, otpProvider, calls };
+}
+
+test("changeEmail: the full dictated flow adds the muse mail and clicks Done", async () => {
+  const f = accountsCenterFlow();
+  const got = await changeEmail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    otpProvider: f.otpProvider,
+    onLog: () => {},
+    isStopped: () => false,
+    newTabTimeoutMs: 1000,
+    stepTimeoutMs: 100,
+    pollMs: 5,
+  });
+  assert.equal(got.changed, true, "changed: " + JSON.stringify(got));
+  assert.equal(f.emailInput.value, f.domainMail, "the muse mail was entered in Add email");
+  assert.equal(f.codeInput.value, "123456", "the code was pasted");
+  assert.equal(f.doneBtn.clicked, 1, "Done was clicked once");
+  assert.deepEqual(
+    f.calls,
+    [{ inbox: "otp", address: f.domainMail, purpose: "email-change" }],
+    "the code was fetched from the OTP inbox for the new mail"
+  );
+});
+
+test("changeEmail: no Meta Account control — fails fast, OTP never fetched", async () => {
+  const root = new FakeEl({ tag: "div" });
+  const page = new FakePage(root, { url: "https://muse.ai/" });
+  root.append(new FakeEl({ tag: "button", text: "Settings" }));
+  page.setState("https://muse.ai/", SETTINGS_TEXT);
+  const context = fakeContext([page]);
+  const calls = [];
+  const got = await changeEmail({
+    page,
+    context,
+    gmail: "hanzlahorror@gmail.com",
+    domainMail: "muse9xxxx@devlink.bond",
+    otpProvider: async (a) => {
+      calls.push(a);
+      return { code: "123456" };
+    },
+    onLog: () => {},
+    isStopped: () => false,
+    newTabTimeoutMs: 100,
+    stepTimeoutMs: 50,
+    pollMs: 5,
+  });
+  assert.equal(got.changed, false);
+  assert.match(got.reason, /Meta Account/);
+  assert.equal(calls.length, 0, "no code was fetched when the flow never started");
+});
+
+test("changeEmail: the code never arrives — fails, mail entered but Done never clicked", async () => {
+  const f = accountsCenterFlow({ otpThrows: new Error("No OTP arrived within 120s.") });
+  const got = await changeEmail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    otpProvider: f.otpProvider,
+    onLog: () => {},
+    isStopped: () => false,
+    newTabTimeoutMs: 1000,
+    stepTimeoutMs: 100,
+    pollMs: 5,
+  });
+  assert.equal(got.changed, false);
+  assert.match(got.reason, /No OTP arrived/);
+  assert.equal(f.emailInput.value, f.domainMail, "the mail was entered before the code wait");
+  assert.equal(f.doneBtn.clicked, 0, "Done was never clicked without a code");
 });
 
 // ---------- headed mode: the Settings hold ----------
@@ -3177,7 +3451,10 @@ test("createAccount in headed mode: after Settings opens, the window is held ope
     const row = await pending;
     assert.equal(row.status, "created_needs_email_change");
     assert.equal(row.gmail, "hanzlahorror@gmail.com", "the account stays on the creation Gmail");
-    assert.equal(row.error, "Settings opened — email change steps pending.");
+    // The fake Settings has no Meta Account control, so the
+    // automated change fails fast and the row records why the
+    // account still needs its mail changed by hand.
+    assert.equal(row.error, "Could not find Meta Account in Settings.");
     assert.equal(browser.closed, 1, "browser closed after the hold");
   } finally {
     // Never leave a headed hold hanging the file: if the flow is
