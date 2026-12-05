@@ -299,6 +299,18 @@ class FakePage {
     return new FakeLocator(this, selectAll(this._root, sel));
   }
   async evaluate(fn, ...args) {
+    // Tests may schedule a render (renderAfter): after N TEXT
+    // evaluates the page flips to the given state — a
+    // slow-rendering page after a VPN switch (spinner first,
+    // content later). Inventory (querySelectorAll) evaluates do
+    // not count, same as textPage.
+    if (!String(fn).includes("querySelectorAll") && this._renderAfter != null) {
+      this._textEvals = (this._textEvals || 0) + 1;
+      if (this._textEvals >= this._renderAfter && this._renderTo) {
+        this.setState(this._renderTo.url, this._renderTo.bodyText);
+        this._renderAfter = null;
+      }
+    }
     // The helpers pass functions that read the global `document` —
     // give them this page's fake document for the duration.
     const prev = globalThis.document;
@@ -312,6 +324,13 @@ class FakePage {
       if (prev === undefined) delete globalThis.document;
       else globalThis.document = prev;
     }
+  }
+  // Tests may schedule a render: after N text evaluates the page
+  // flips to the given state (see evaluate above).
+  renderAfter(evals, url, bodyText) {
+    this._renderAfter = evals;
+    this._renderTo = { url, bodyText };
+    this._textEvals = 0;
   }
 }
 
@@ -2496,10 +2515,10 @@ test("createAccount: an 'unknown' page that never resolves fails with the invent
 // Minimal fake page for the poll helpers: pageSnapshot only needs
 // url()/title()/evaluate() returning the page text, pageInventory
 // uses the same evaluate() with a querySelectorAll function.
-function textPage(texts, buttons) {
+function textPage(texts, buttons, url) {
   let snap = 0;
   return {
-    url: () => "https://muse.ai/",
+    url: () => url || "https://muse.ai/",
     title: async () => "",
     evaluate: async (fn) => {
       if (String(fn).includes("querySelectorAll")) {
@@ -2651,6 +2670,47 @@ test("waitForDisclosureAdvance: a disclosure that never advances fails only afte
   assert.ok(
     logs.some((m) => /Disclosure still showing — waiting… \(\d+s\/\d+s\)/.test(m)),
     "the poll waited instead of failing at once: " + JSON.stringify(logs)
+  );
+});
+
+test("waitForDisclosureAdvance: a blank page after the click waits for the render instead of failing", async () => {
+  // Live 5 Dec 2026: after the disclosure click the app lands on
+  // ?activation_view=setup showing a spinner first — the old code
+  // returned "unknown" on the first blank snapshot and the bypass
+  // burned the next VPN location. The blank snapshots must wait
+  // for the render, not fail at once.
+  const logs = [];
+  const page = textPage(["", "", ACTIVATION_TEXT], [], "https://muse.ai/?activation_view=setup");
+  const state = await waitForDisclosureAdvance({
+    page,
+    onLog: (m) => logs.push(m),
+    isStopped: () => false,
+    intervalMs: 10,
+    windowMs: 1000,
+  });
+  assert.equal(state.state, "alive", "the activation view rendered after the spinner");
+  assert.ok(
+    logs.some((m) => /Page still loading — waiting for it to render… \(\d+s\/\d+s\)/.test(m)),
+    "the blank snapshots waited, they did not fail at once: " + JSON.stringify(logs)
+  );
+});
+
+test("waitForDisclosureAdvance: a blank page for the whole window returns unknown, never a fake success", async () => {
+  const logs = [];
+  const page = textPage(["", "", ""], [], "https://muse.ai/?activation_view=setup");
+  const started = Date.now();
+  const state = await waitForDisclosureAdvance({
+    page,
+    onLog: (m) => logs.push(m),
+    isStopped: () => false,
+    intervalMs: 10,
+    windowMs: 100,
+  });
+  assert.equal(state.state, "unknown", "blank for the whole window is still a failure, not a success");
+  assert.ok(Date.now() - started >= 90, "waited the window, did not fail at once");
+  assert.ok(
+    logs.some((m) => /Page still loading — waiting for it to render/.test(m)),
+    "the wait was logged: " + JSON.stringify(logs)
   );
 });
 
@@ -2841,6 +2901,123 @@ test("bypassWaitlist: connects the VPN, then reloads", async () => {
   });
   assert.equal(got.id, "us-nyc");
   assert.equal(connects, 1, "one connect, as before");
+});
+
+// The live 5 Dec 21:29 run (muse15zezj): after the VPN reload the
+// disclosure shows; clicking its Continue lands on
+// ?activation_view=setup — a spinner first, then the activation
+// view (render: true), or never, when the page is stuck
+// (render: false).
+const ACTIVATION_URL = "https://muse.ai/?activation_view=setup";
+function disclosureThenActivationPage({ render = true } = {}) {
+  const root = new FakeEl({ tag: "div" });
+  const page = new FakePage(root, { url: "https://muse.ai/access", bodyText: WAITLIST_TEXT });
+  const cont = root.append(new FakeEl({ tag: "button", text: "Continue" }));
+  page._onReload = async () => {
+    page.setState("https://muse.ai/access/disclosure", DISCLOSURE_TEXT);
+  };
+  cont.onClick = () => {
+    page.setState(ACTIVATION_URL, "");
+    if (render) page.renderAfter(2, ACTIVATION_URL, ACTIVATION_TEXT);
+  };
+  return { page, root, cont };
+}
+
+test("bypassWaitlist: disclosure clicked, activation view renders — succeeds, no next location", async () => {
+  const { page } = disclosureThenActivationPage({ render: true });
+  const logs = [];
+  let connects = 0;
+  const vpn = {
+    connect: async () => { connects++; },
+    disconnect: async () => {},
+  };
+  const got = await bypassWaitlist({
+    page,
+    vpn,
+    locations: [US_NYC, US_LAX],
+    preferred: US_NYC,
+    failedLocations: new Set(),
+    onLog: (m) => logs.push(m),
+    isStopped: () => false,
+    pollIntervalMs: 10,
+    pollWindowMs: 5000,
+  });
+  assert.equal(got.id, "us-nyc");
+  assert.equal(connects, 1, "no next location — the activation view is alive");
+  assert.ok(
+    logs.some((m) => /After disclosure: alive/.test(m)),
+    "activation view recognised after the disclosure: " + JSON.stringify(logs)
+  );
+  assert.ok(
+    logs.some((m) => /Page still loading — waiting for it to render/.test(m)),
+    "the blank spinner waited, it did not fail at once: " + JSON.stringify(logs)
+  );
+});
+
+test("bypassWaitlist: disclosure clicked, activation view never renders — next location tried", async () => {
+  const { page } = disclosureThenActivationPage({ render: false });
+  const logs = [];
+  let connects = 0;
+  const vpn = {
+    connect: async () => { connects++; },
+    disconnect: async () => {},
+  };
+  await assert.rejects(
+    () =>
+      bypassWaitlist({
+        page,
+        vpn,
+        locations: [US_NYC, US_LAX],
+        preferred: US_NYC,
+        failedLocations: new Set(),
+        onLog: (m) => logs.push(m),
+        isStopped: () => false,
+        pollIntervalMs: 10,
+        pollWindowMs: 100,
+      }),
+    (err) => {
+      assert.match(err.message, /No location got past the waitlist \(tried: us-nyc, us-lax\)/);
+      return true;
+    }
+  );
+  assert.equal(connects, 2, "both locations tried");
+  assert.ok(
+    logs.some((m) => /Page still loading — waiting for it to render/.test(m)),
+    "the blank page waited the window before failing: " + JSON.stringify(logs)
+  );
+  assert.ok(
+    !logs.some((m) => /After disclosure: alive/.test(m)),
+    "never a fake success on a blank page: " + JSON.stringify(logs)
+  );
+});
+
+test("bypassWaitlist: waitlist never leaves — tries every location then fails", async () => {
+  const root = new FakeEl({ tag: "div" });
+  const page = new FakePage(root, { url: "https://muse.ai/access", bodyText: WAITLIST_TEXT });
+  let connects = 0;
+  const vpn = {
+    connect: async () => { connects++; },
+    disconnect: async () => {},
+  };
+  await assert.rejects(
+    () =>
+      bypassWaitlist({
+        page,
+        vpn,
+        locations: [US_NYC, US_LAX],
+        preferred: US_NYC,
+        failedLocations: new Set(),
+        onLog: () => {},
+        isStopped: () => false,
+        pollIntervalMs: 10,
+        pollWindowMs: 100,
+      }),
+    (err) => {
+      assert.match(err.message, /No location got past the waitlist \(tried: us-nyc, us-lax\)/);
+      return true;
+    }
+  );
+  assert.equal(connects, 2, "both locations tried, none passed");
 });
 
 test("createAccount: VPN is disconnected at the start and never connected when no waitlist shows", async () => {

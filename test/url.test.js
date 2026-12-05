@@ -82,6 +82,55 @@ test("classifyCreationPage: activation words without a chat signal stay unknown"
   );
 });
 
+test("classifyCreationPage: activation view by URL — chat text only is alive", () => {
+  // Live 5 Dec 2026: after the disclosure click the app lands on
+  // ?activation_view=setup. The route IS the activation view, so
+  // chat text alone (no name-choice question) is a pass — the old
+  // rule needed both and called this unknown.
+  assert.equal(
+    classifyCreationPage({ url: "https://muse.ai/?activation_view=setup", title: "", text: "Chats\nConnected\nSettings" }).state,
+    "alive"
+  );
+});
+
+test("classifyCreationPage: activation view by URL — question text only is alive", () => {
+  // Same text as the "stay unknown" test above, but ON the
+  // activation URL: the question without a chat signal is a pass
+  // there — the route itself is the signal.
+  assert.equal(
+    classifyCreationPage({ url: "https://muse.ai/?activation_view=setup", title: "", text: "What would you like to call me? You can always change this later. Archer Pip Muse" }).state,
+    "alive"
+  );
+});
+
+test("classifyCreationPage: activation view by URL — a blank page stays unknown", () => {
+  // A spinner-stuck page has no text: never a fake success, even
+  // on the activation URL.
+  assert.equal(
+    classifyCreationPage({ url: "https://muse.ai/?activation_view=setup", title: "", text: "" }).state,
+    "unknown"
+  );
+  assert.equal(
+    classifyCreationPage({ url: "https://muse.ai/?activation_view=setup", title: "", text: "   \n  " }).state,
+    "unknown"
+  );
+});
+
+test("classifyCreationPage: activation view by URL — full activation text is alive", () => {
+  const text = [
+    "Chats",
+    "Hey Omar, I'm your personal agent, not just a regular assistant.",
+    "What would you like to call me? You can always change this later.",
+    "Archer",
+    "Pip",
+    "Muse",
+    "Connected",
+  ].join("\n");
+  const r = classifyCreationPage({ url: "https://muse.ai/?activation_view=setup", title: "Chat — Muse", text });
+  assert.equal(r.state, "alive");
+  assert.match(r.reason, /activation view/);
+});
+
 test("classifyCreationPage: verification by URL and by text", () => {
   assert.equal(classifyCreationPage({ url: "https://muse.ai/verification", title: "", text: "hello" }).state, "needs_verification");
   assert.equal(classifyCreationPage({ url: "https://muse.ai/", title: "", text: "Verification required — complete verification to continue." }).state, "needs_verification");
