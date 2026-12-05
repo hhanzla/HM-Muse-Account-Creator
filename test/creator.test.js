@@ -3379,9 +3379,14 @@ const AC_LOGIN_TEXT = [
 // "Password, security, personal details" — the live 3 Dec 23:08
 // screenshot, where the subtitle was visible while the title was
 // still loading).
-function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "role-button", emailInputShape = "email-type", noOldRow = false, noConfirmDelete = false, codeAfterNext = "done" } = {}) {
+function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "role-button", emailInputShape = "email-type", noOldRow = false, noConfirmDelete = false, codeAfterNext = "done", removalEntry = "pre-change" } = {}) {
   const gmail = "hanzlahorror@gmail.com";
   const domainMail = "muse9xxxx@devlink.bond";
+  // Whether the mail change already happened (the removal-entry
+  // state). "pre-change" = the Home the change flow starts from
+  // (creation-Gmail card); any other entry is post-change, so the
+  // goto override shows the muse-mail Home.
+  let mailChanged = removalEntry !== "pre-change";
   const museRoot = new FakeEl({ tag: "div" });
   const musePage = new FakePage(museRoot, { url: "https://muse.ai/" });
   const acRoot = new FakeEl({ tag: "div" });
@@ -3437,7 +3442,10 @@ function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "r
     dialog.append(emailInput);
     addEmailEls = [dialog, nextBtn];
   }
-  doneBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_DONE_TEXT, []);
+  doneBtn.onClick = () => {
+    mailChanged = true; // the code was confirmed — the mail is added
+    show("https://accountscenter.meta.com/account_overview/contact_points", AC_DONE_TEXT, []);
+  };
   // After the code is entered, the LIVE popup (5 Dec 2026) has a
   // blue "Next" button. codeAfterNext: "done" (default — Next
   // opens a Done popup, then the mail), "reload" (Next reloads to
@@ -3445,6 +3453,7 @@ function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "r
   // has no Next button at all).
   const codeEls = codeAfterNext === "no-next" ? [codeInput] : [codeInput, codeNextBtn];
   codeNextBtn.onClick = () => {
+    mailChanged = true; // the code was accepted — the mail is added
     if (codeAfterNext === "reload") {
       show("https://accountscenter.meta.com/", AC_HOME_AFTER_CHANGE_TEXT, [rmCardBtn]);
     } else {
@@ -3490,17 +3499,36 @@ function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "r
   };
   // removeOldMail goes Home first (the tab may still sit on
   // Contact info after Done) — a goto to the Accounts Center
-  // home loads the Home view with the muse-mail card.
+  // home loads the Home view. Which Home depends on whether the
+  // mail change already happened: after the change the card shows
+  // the muse mail, before it the creation Gmail.
   const origGoto = acPage.goto.bind(acPage);
   acPage.goto = async (url) => {
     await origGoto(url);
     if (/accountscenter\.meta\.com/i.test(String(url))) {
-      show("https://accountscenter.meta.com/", AC_HOME_AFTER_CHANGE_TEXT, [rmCardBtn]);
+      if (mailChanged) show("https://accountscenter.meta.com/", AC_HOME_AFTER_CHANGE_TEXT, [rmCardBtn]);
+      else show("https://accountscenter.meta.com/", AC_HOME_TEXT, [cardBtn]);
     }
   };
   museRoot.append(metaRowEl);
   musePage.setState("https://muse.ai/", SETTINGS_TEXT);
-  show("https://accountscenter.meta.com/", AC_HOME_TEXT, [cardBtn]);
+  // removeOldMail entry state (5 Dec 2026, live): after the mail
+  // change the tab stays on Home and just reloads. removalEntry:
+  // "pre-change" (default — the Home the change flow starts from,
+  // creation-Gmail card), "home" (Home after the change, muse-mail
+  // card, no navigation needed), "contact" (Contact info after the
+  // change, both mails), "delayed-home" (Home root, empty until
+  // the reload settles — the one-shot R1 click would miss it).
+  if (removalEntry === "home") {
+    show("https://accountscenter.meta.com/", AC_HOME_AFTER_CHANGE_TEXT, [rmCardBtn]);
+  } else if (removalEntry === "contact") {
+    show("https://accountscenter.meta.com/account_overview/contact_points", AC_CONTACT_INFO_BOTH_TEXT, rmContactEls);
+  } else if (removalEntry === "delayed-home") {
+    show("https://accountscenter.meta.com/", "", []);
+    setTimeout(() => show("https://accountscenter.meta.com/", AC_HOME_AFTER_CHANGE_TEXT, [rmCardBtn]), 100);
+  } else {
+    show("https://accountscenter.meta.com/", AC_HOME_TEXT, [cardBtn]);
+  }
   const calls = [];
   const otpProvider = async ({ inbox, address, after, purpose }) => {
     calls.push({ inbox, address, purpose });
@@ -3848,7 +3876,7 @@ test("findEmailInput: one visible text input among hidden radios on the page —
 // out to the Meta login page. The script must NOT log back in.
 
 test("removeOldMail: the full dictated removal deletes the old Gmail and lands on the Meta login page", async () => {
-  const f = accountsCenterFlow();
+  const f = accountsCenterFlow({ removalEntry: "home" });
   // The Accounts Center tab exists after changeEmail's Done.
   f.context.openTab(f.acPage);
   const got = await removeOldMail({
@@ -3876,7 +3904,7 @@ test("removeOldMail: the full dictated removal deletes the old Gmail and lands o
 });
 
 test("removeOldMail: old-mail row missing — fails without touching the domain-mail row", async () => {
-  const f = accountsCenterFlow({ noOldRow: true });
+  const f = accountsCenterFlow({ removalEntry: "home", noOldRow: true });
   f.context.openTab(f.acPage);
   const got = await removeOldMail({
     page: f.page,
@@ -3896,7 +3924,7 @@ test("removeOldMail: old-mail row missing — fails without touching the domain-
 });
 
 test("removeOldMail: confirmation Delete button missing — fails without clicking Cancel", async () => {
-  const f = accountsCenterFlow({ noConfirmDelete: true });
+  const f = accountsCenterFlow({ removalEntry: "home", noConfirmDelete: true });
   f.context.openTab(f.acPage);
   const got = await removeOldMail({
     page: f.page,
@@ -3913,6 +3941,200 @@ test("removeOldMail: confirmation Delete button missing — fails without clicki
   assert.equal(f.rmDeleteOptionBtn.clicked, 1, "Delete email address was clicked");
   assert.equal(f.rmCancelBtn.clicked, 0, "Cancel was never clicked");
   assert.equal(f.rmDeleteBtn.clicked, 0, "no Delete button existed to click");
+});
+
+test("removeOldMail: entry already on Home after the change — no goto, the card click completes the removal", async () => {
+  // The live state (5 Dec 17:57, Hanzla's screenshot): after the
+  // mail change the tab stays on Home and just reloads — no
+  // navigation is needed, and the old blind goto forced ANOTHER
+  // reload that the one-shot R1 click landed before.
+  const f = accountsCenterFlow({ removalEntry: "home" });
+  let gotos = 0;
+  const prevGoto = f.acPage.goto.bind(f.acPage);
+  f.acPage.goto = async (url) => { gotos++; await prevGoto(url); };
+  f.context.openTab(f.acPage);
+  const got = await removeOldMail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    onLog: () => {},
+    isStopped: () => false,
+    stepTimeoutMs: 500,
+    pollMs: 5,
+  });
+  assert.equal(got.removed, true, "removed: " + JSON.stringify(got));
+  assert.equal(gotos, 0, "no goto — the tab was already on Home");
+  assert.equal(f.rmCardBtn.clicked, 1, "the Home card was clicked once");
+  assert.equal(f.rmOldRowBtn.clicked, 1, "the old-mail row was clicked once");
+  assert.equal(f.rmDeleteBtn.clicked, 1, "Delete was clicked once");
+  assert.ok(/auth\.meta\.com/i.test(f.acPage.url()), "the tab ended on the Meta login page: " + f.acPage.url());
+});
+
+test("removeOldMail: entry on the Contact info page — goes Home first, then the removal completes", async () => {
+  // After changeEmail's Done the tab still sits on Contact info:
+  // the entry goes Home (one goto) and waits for Home to settle
+  // before the card click.
+  const f = accountsCenterFlow({ removalEntry: "contact" });
+  let gotos = 0;
+  const prevGoto = f.acPage.goto.bind(f.acPage);
+  f.acPage.goto = async (url) => { gotos++; await prevGoto(url); };
+  f.context.openTab(f.acPage);
+  const got = await removeOldMail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    onLog: () => {},
+    isStopped: () => false,
+    stepTimeoutMs: 500,
+    pollMs: 5,
+  });
+  assert.equal(got.removed, true, "removed: " + JSON.stringify(got));
+  assert.equal(gotos, 1, "one goto — Contact info back to Home");
+  assert.equal(f.rmCardBtn.clicked, 1, "the Home card was clicked once");
+  assert.equal(f.rmDeleteBtn.clicked, 1, "Delete was clicked once");
+  assert.ok(/auth\.meta\.com/i.test(f.acPage.url()), "the tab ended on the Meta login page: " + f.acPage.url());
+});
+
+test("removeOldMail: the Home card appears only after the reload settles — polling finds it", async () => {
+  // REGRESSION (muse11fkxo, 5 Dec 17:53): the reload after the
+  // mail change was still in flight when R1 ran, so the one-shot
+  // card click found nothing and failed — even though the card was
+  // visible a moment later. The polling R1 click waits for it.
+  const f = accountsCenterFlow({ removalEntry: "delayed-home" });
+  f.context.openTab(f.acPage);
+  const got = await removeOldMail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    onLog: () => {},
+    isStopped: () => false,
+    stepTimeoutMs: 500,
+    pollMs: 5,
+  });
+  assert.equal(got.removed, true, "removed: " + JSON.stringify(got));
+  assert.equal(f.rmCardBtn.clicked, 1, "the late card was clicked once it appeared");
+  assert.equal(f.rmDeleteBtn.clicked, 1, "Delete was clicked once");
+  assert.ok(/auth\.meta\.com/i.test(f.acPage.url()), "the tab ended on the Meta login page: " + f.acPage.url());
+});
+
+// ---------- PR #18 retry path: already-logged-in accounts ----------
+// A createAccount run that lands already-logged-in, with the
+// Accounts Center fixture attached — the retry path's setup: the
+// chat is loaded, Settings opens the panel (the Meta Account row
+// is already in the DOM from the fixture), and the AC tab opens on
+// the given entry state.
+function retryAccountFlow({ removalEntry = "pre-change" } = {}) {
+  const f = accountsCenterFlow({ removalEntry });
+  f.page.setState("https://muse.ai/", CHAT_TEXT);
+  const settingsBtn = f.page._root.append(new FakeEl({ tag: "button", text: "Settings" }));
+  settingsBtn.onClick = () => {
+    f.page.setState("https://muse.ai/", SETTINGS_TEXT);
+  };
+  // Ctrl+, opens the Settings panel too (no 2s shortcut wait).
+  f.page.keyboard.press = async () => {
+    f.page.setState("https://muse.ai/", SETTINGS_TEXT);
+  };
+  // createAccount launches its own browser/context — point the
+  // context at the fixture's, so the Accounts Center tab the Meta
+  // Account row opens is the fixture's tab.
+  const browser = new FakeBrowser(f.page);
+  browser.newContext = async () => ({ ...f.context, newPage: async () => f.page });
+  return { ...f, browser, settingsBtn };
+}
+
+test("createAccount: already-logged-in retry, domain mail already a contact (2 mails) — removal runs, row status created", async () => {
+  // muse11fkxo on re-run (5 Dec 2026): the mail is changed but
+  // the old Gmail is still attached. The retry probes Contact
+  // info, sees the domain mail already listed, skips the add and
+  // removes the old Gmail only — the row becomes "created".
+  const f = retryAccountFlow({ removalEntry: "home" });
+  const logs = [];
+  let otpCalls = 0;
+  const provider = async () => {
+    otpCalls++;
+    throw new Error("OTP must not be fetched — the add is skipped when the mail is already a contact");
+  };
+  const restore = stubPlaywright(f.page, f.browser);
+  try {
+    const row = await createAccount({ ...SIGNUP_OPTS, stepTimeoutMs: 500, metaTimeoutMs: 500, onLog: (m) => logs.push(m), otpProvider: provider });
+    assert.equal(row.status, "created", "row: " + JSON.stringify(row));
+    assert.equal(row.gmail, "muse9xxxx@devlink.bond", "the row is on the domain mail");
+    assert.equal(row.createdAt, null, "no createdAt — no new account was created");
+    assert.equal(row.error, "");
+    assert.equal(otpCalls, 0, "no OTP fetched — the add was skipped");
+    assert.ok(logs.some((m) => /already a contact — skipping the add/.test(m)), "the probe's 2-mail branch was logged");
+    assert.equal(f.metaRowEl.clicked, 1, "Meta Account was clicked once (the probe's reach)");
+    assert.equal(f.rmOldRowBtn.clicked, 1, "the old-mail row was clicked once");
+    assert.equal(f.rmDeleteBtn.clicked, 1, "Delete was clicked once");
+    assert.ok(/auth\.meta\.com/i.test(f.acPage.url()), "the tab ended on the Meta login page: " + f.acPage.url());
+  } finally {
+    restore();
+  }
+});
+
+test("createAccount: already-logged-in retry, domain mail NOT a contact yet (1 mail) — the add runs, then the removal runs, row status created", async () => {
+  // The 1-mail rule (Hanzla, 5 Dec 2026): only the creation
+  // Gmail is a contact, so the retry adds the domain mail first
+  // (changeEmail), then removes the old Gmail — full add-then-
+  // remove flow, row becomes "created".
+  const f = retryAccountFlow();
+  const logs = [];
+  const otpCalls = [];
+  const provider = async ({ purpose }) => {
+    otpCalls.push(purpose);
+    return { code: "123456" };
+  };
+  const restore = stubPlaywright(f.page, f.browser);
+  try {
+    const row = await createAccount({ ...SIGNUP_OPTS, stepTimeoutMs: 500, metaTimeoutMs: 500, onLog: (m) => logs.push(m), otpProvider: provider });
+    assert.equal(row.status, "created", "row: " + JSON.stringify(row));
+    assert.equal(row.gmail, "muse9xxxx@devlink.bond", "the row is on the domain mail");
+    assert.equal(row.createdAt, null, "no createdAt — no new account was created");
+    assert.equal(row.error, "");
+    assert.deepEqual(otpCalls, ["email-change"], "the code was fetched once, for the add");
+    assert.ok(logs.some((m) => /not a contact yet — adding it first/.test(m)), "the probe's 1-mail branch was logged");
+    assert.equal(f.emailInput.value, "muse9xxxx@devlink.bond", "the domain mail was entered in Add email");
+    assert.equal(f.codeNextBtn.clicked, 1, "the code popup's Next was clicked");
+    assert.equal(f.doneBtn.clicked, 1, "Done was clicked after Next");
+    assert.equal(f.metaRowEl.clicked, 2, "Meta Account was clicked twice (probe reach + changeEmail step 1)");
+    assert.equal(f.rmOldRowBtn.clicked, 1, "the old-mail row was clicked once");
+    assert.equal(f.rmDeleteBtn.clicked, 1, "Delete was clicked once");
+    assert.ok(/auth\.meta\.com/i.test(f.acPage.url()), "the tab ended on the Meta login page: " + f.acPage.url());
+  } finally {
+    restore();
+  }
+});
+
+test("createAccount: already-logged-in retry, 1 mail, the add fails — status created_needs_email_change, removal never runs", async () => {
+  // The add's code never arrives: the row keeps the existing
+  // created_needs_email_change status and the removal must NOT
+  // run (there is no new mail to make default yet).
+  const f = retryAccountFlow();
+  const logs = [];
+  let otpCalls = 0;
+  const provider = async () => {
+    otpCalls++;
+    throw new Error("No OTP arrived within 120s.");
+  };
+  const restore = stubPlaywright(f.page, f.browser);
+  try {
+    const row = await createAccount({ ...SIGNUP_OPTS, stepTimeoutMs: 500, metaTimeoutMs: 500, onLog: (m) => logs.push(m), otpProvider: provider });
+    assert.equal(row.status, "created_needs_email_change", "row: " + JSON.stringify(row));
+    assert.equal(row.gmail, "hanzlahorror@gmail.com", "the account stays on the creation Gmail");
+    assert.equal(row.createdAt, null, "no createdAt — no new account was created");
+    assert.ok(/No OTP arrived/.test(row.error || ""), "reason names the missing code: " + row.error);
+    assert.equal(otpCalls, 1, "the code was fetched once, for the add");
+    assert.equal(f.emailInput.value, "muse9xxxx@devlink.bond", "the domain mail was entered before the code wait");
+    assert.equal(f.doneBtn.clicked, 0, "Done was never clicked — the add did not complete");
+    assert.equal(f.rmCardBtn.clicked, 0, "the removal never ran — its Home card was never clicked");
+    assert.equal(f.rmOldRowBtn.clicked, 0, "the old-mail row was never clicked");
+    assert.equal(f.rmDeleteBtn.clicked, 0, "Delete was never clicked");
+  } finally {
+    restore();
+  }
 });
 
 // ---------- headed mode: the Settings hold ----------
