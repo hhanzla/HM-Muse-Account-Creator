@@ -3357,6 +3357,12 @@ function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "r
   let addEmailEls = [emailInput, nextBtn];
   if (emailInputShape === "bare-dialog") {
     const dialog = new FakeEl({ tag: "div", attrs: { role: "dialog" } });
+    // Live 5 Dec 2026: the dialog ALSO lists the existing contact
+    // point as a checked radio (hidden) BEFORE the bare text field
+    // — a naive .first() grabs the radio and fill() times out.
+    const radio = new FakeEl({ tag: "input", attrs: { type: "radio", name: "hanzlahorror@gmail.com", value: "hanzlahorror@gmail.com" } });
+    radio.visible = false;
+    dialog.append(radio);
     dialog.append(emailInput);
     addEmailEls = [dialog, nextBtn];
   }
@@ -3606,6 +3612,43 @@ test("changeEmail: Add email with Meta's bare dialog input (live 5 Dec shape) �
   assert.equal(got.changed, true, "changed: " + JSON.stringify(got));
   assert.equal(f.emailInput.value, f.domainMail, "the muse mail was entered in the bare dialog input");
   assert.equal(f.doneBtn.clicked, 1, "Done was clicked once");
+});
+
+test("findEmailInput: a hidden radio before the bare dialog input is skipped", async () => {
+  const root = new FakeEl({ tag: "div" });
+  const dialog = root.append(new FakeEl({ tag: "div", attrs: { role: "dialog" } }));
+  const radio = dialog.append(new FakeEl({ tag: "input", attrs: { type: "radio", name: "hanzlahorror@gmail.com", value: "hanzlahorror@gmail.com" } }));
+  radio.visible = false;
+  const input = dialog.append(new FakeEl({ tag: "input", attrs: { type: "text" } }));
+  root.append(new FakeEl({ tag: "button", text: "Next" }));
+  const page = new FakePage(root, { url: "https://accountscenter.meta.com/account_overview/contact_points" });
+  const found = await findEmailInput(page);
+  assert.ok(found, "the visible bare input was found, not the hidden radio");
+  await found.fill("muse10jgzg@devlink.bond");
+  assert.equal(input.value, "muse10jgzg@devlink.bond");
+  assert.equal(radio.value, "hanzlahorror@gmail.com", "the radio was never filled");
+});
+
+test("findEmailInput: a dialog with only a hidden radio — returns null, never guesses", async () => {
+  const root = new FakeEl({ tag: "div" });
+  const dialog = root.append(new FakeEl({ tag: "div", attrs: { role: "dialog" } }));
+  const radio = dialog.append(new FakeEl({ tag: "input", attrs: { type: "radio", name: "hanzlahorror@gmail.com", value: "hanzlahorror@gmail.com" } }));
+  radio.visible = false;
+  const page = new FakePage(root, { url: "https://accountscenter.meta.com/account_overview/contact_points" });
+  const found = await findEmailInput(page);
+  assert.equal(found, null, "a hidden radio alone is not the email field");
+});
+
+test("findEmailInput: one visible text input among hidden radios on the page — found", async () => {
+  const root = new FakeEl({ tag: "div" });
+  const radio = root.append(new FakeEl({ tag: "input", attrs: { type: "radio", name: "hanzlahorror@gmail.com", value: "hanzlahorror@gmail.com" } }));
+  radio.visible = false;
+  const input = root.append(new FakeEl({ tag: "input", attrs: { type: "text" } }));
+  const page = new FakePage(root, { url: "https://accountscenter.meta.com/account_overview/contact_points" });
+  const found = await findEmailInput(page);
+  assert.ok(found, "the single visible text input was found");
+  await found.fill("muse10jgzg@devlink.bond");
+  assert.equal(input.value, "muse10jgzg@devlink.bond");
 });
 
 // ---------- headed mode: the Settings hold ----------
