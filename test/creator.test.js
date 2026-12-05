@@ -284,7 +284,10 @@ class FakePage {
     this._url = url;
     this._bodyText = bodyText;
   }
-  async goto(url) {
+  async goto(url, options) {
+    // options ({ timeout }) accepted and ignored — the fake never
+    // times out on its own; the accountsCenterFlow goto override
+    // simulates slow/late loads against options.timeout (PR #24).
     this._url = url;
   }
   // Tests may set page._onReload to swap the page state (the VPN
@@ -3577,7 +3580,7 @@ const AC_ERROR_PAGE_TEXT = [
 // "Password, security, personal details" — the live 3 Dec 23:08
 // screenshot, where the subtitle was visible while the title was
 // still loading).
-function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "role-button", emailInputShape = "email-type", noOldRow = false, noConfirmDelete = false, codeAfterNext = "done", removalEntry = "pre-change", hiddenNextFirst = false, staleCardBehindPopup = false, afterDelete = "login", directEntry = false } = {}) {
+function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "role-button", emailInputShape = "email-type", noOldRow = false, noConfirmDelete = false, codeAfterNext = "done", removalEntry = "pre-change", hiddenNextFirst = false, staleCardBehindPopup = false, afterDelete = "login", directEntry = false, gotoSlowMs = 0, gotoLate = false, homePopup = null } = {}) {
   const gmail = "hanzlahorror@gmail.com";
   const domainMail = "muse9xxxx@devlink.bond";
   // Whether the mail change already happened (the removal-entry
@@ -3748,8 +3751,21 @@ function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "r
   // mail change already happened: after the change the card shows
   // the muse mail, before it the creation Gmail.
   const origGoto = acPage.goto.bind(acPage);
-  acPage.goto = async (url) => {
-    await origGoto(url);
+  acPage.goto = async (url, options) => {
+    const timeoutMs = (options && options.timeout) || 30000;
+    await origGoto(url, options);
+    // gotoSlowMs (PR #24): the page takes this long to load. Past
+    // the goto timeout it never loads — the tab stays blank and
+    // Playwright's timeout is raised. Within the budget the view
+    // lands (virtualized: no real sleep). gotoLate: the navigation
+    // lands AFTER the timeout fired (live 6 Dec 2026 — the
+    // contact_points link loaded a little after the 30s timeout)
+    // — the view below already shows; the timeout is still raised
+    // so the caller must cope with a loaded-but-timed-out tab.
+    if (gotoSlowMs > timeoutMs && !gotoLate) {
+      show(String(url), "", []);
+      throw new Error("page.goto: Timeout " + timeoutMs + "ms exceeded.");
+    }
     if (/accountscenter\.meta\.com/i.test(String(url))) {
       if (/contact_points/i.test(String(url))) {
         // The direct entry (PR #22): the tab lands on Default
@@ -3764,8 +3780,27 @@ function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "r
         }
       } else if (directEntry === "fail-home") {
         show(String(url), "", []);
+      } else if (homePopup === "default-contact") {
+        // PR #24 (live 6 Dec 2026): Home loaded with the Default
+        // contact info popup already open over it.
+        show("https://accountscenter.meta.com/", AC_HOME_TEXT + "\n" + AC_DEFAULT_CONTACT_TEXT, [editBtn]);
+      } else if (homePopup === "your-account") {
+        // PR #24: Home loaded with the "Your account" popup
+        // already open over it.
+        show("https://accountscenter.meta.com/", AC_HOME_TEXT + "\n" + AC_YOUR_ACCOUNT_TEXT, [rowBtn]);
+      } else if (removalEntry === "home-default-popup") {
+        // PR #24: the removal's Home (re)loads with the Default
+        // contact info popup already open over it.
+        show("https://accountscenter.meta.com/", AC_HOME_AFTER_CHANGE_TEXT + "\n" + AC_DEFAULT_CONTACT_AFTER_CHANGE_TEXT, [rmEditBtn]);
+      } else if (removalEntry === "home-your-account") {
+        // PR #24: the removal's Home (re)loads with the "Your
+        // account" popup already open over it.
+        show("https://accountscenter.meta.com/", AC_HOME_AFTER_CHANGE_TEXT + "\n" + AC_YOUR_ACCOUNT_AFTER_CHANGE_TEXT, [rmRowBtn]);
       } else if (mailChanged) show("https://accountscenter.meta.com/", AC_HOME_AFTER_CHANGE_TEXT, [rmCardBtn]);
       else show("https://accountscenter.meta.com/", AC_HOME_TEXT, [cardBtn]);
+    }
+    if (gotoSlowMs > timeoutMs) {
+      throw new Error("page.goto: Timeout " + timeoutMs + "ms exceeded.");
     }
   };
   museRoot.append(metaRowEl);
@@ -3781,6 +3816,14 @@ function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "r
   // only after the verification reload — the mail wait polls).
   if (removalEntry === "home") {
     show("https://accountscenter.meta.com/", AC_HOME_AFTER_CHANGE_TEXT, [rmCardBtn]);
+  } else if (removalEntry === "home-default-popup") {
+    // PR #24 (live 6 Dec 2026): Home after the change with the
+    // Default contact info popup already open over it.
+    show("https://accountscenter.meta.com/", AC_HOME_AFTER_CHANGE_TEXT + "\n" + AC_DEFAULT_CONTACT_AFTER_CHANGE_TEXT, [rmEditBtn]);
+  } else if (removalEntry === "home-your-account") {
+    // PR #24: Home after the change with the "Your account"
+    // popup already open over it.
+    show("https://accountscenter.meta.com/", AC_HOME_AFTER_CHANGE_TEXT + "\n" + AC_YOUR_ACCOUNT_AFTER_CHANGE_TEXT, [rmRowBtn]);
   } else if (removalEntry === "contact") {
     show("https://accountscenter.meta.com/account_overview/contact_points", AC_CONTACT_INFO_BOTH_TEXT, rmContactEls);
   } else if (removalEntry === "delayed-mail") {
@@ -3798,7 +3841,7 @@ function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "r
     if (otpThrows) throw otpThrows;
     return { code: otpCode };
   };
-  return { page: musePage, context, acPage, gmail, domainMail, emailInput, codeInput, doneBtn, nextBtn, codeNextBtn, hiddenNextBtn, staleCardBtn, rowBtn, cardBtn, metaRowEl, otpProvider, calls, rmCardBtn, rmRowBtn, rmEditBtn, rmMuseRowBtn, rmOldRowBtn, rmDeleteOptionBtn, rmDeleteBtn, rmCancelBtn, shownTexts };
+  return { page: musePage, context, acPage, gmail, domainMail, emailInput, codeInput, doneBtn, nextBtn, codeNextBtn, hiddenNextBtn, staleCardBtn, rowBtn, cardBtn, editBtn, metaRowEl, otpProvider, calls, rmCardBtn, rmRowBtn, rmEditBtn, rmMuseRowBtn, rmOldRowBtn, rmDeleteOptionBtn, rmDeleteBtn, rmCancelBtn, shownTexts };
 }
 
 test("changeEmail: the full dictated flow adds the muse mail and clicks Done", async () => {
@@ -4590,6 +4633,187 @@ test("changeEmail: Home fails too — falls back to the Settings route and still
   assert.equal(f.metaRowEl.clicked, 1, "Meta Account clicked once (Settings fallback)");
   assert.equal(f.cardBtn.clicked, 1, "the Home card was clicked after Settings");
   assert.ok(logs.some((m) => /falling back to Settings/.test(m)), "the Settings fallback was logged: " + JSON.stringify(logs));
+});
+
+// ---------- PR #24: slow contact_points + already-open popups ----------
+// Live 6 Dec 2026 (muse15zezj re-run): the direct contact_points
+// goto timed out at 30s while the page loaded a little later over
+// VPN, and the R1 card click failed while the "Default contact
+// info" popup was already open. Fix: 60s goto + re-check the tab
+// after a timeout + probe the entry state before the card click.
+
+test("changeEmail: slow contact_points page (45s) still opens within the 60s goto timeout — direct entry completes", async () => {
+  const f = accountsCenterFlow({ directEntry: true, gotoSlowMs: 45000, codeAfterNext: "reload" });
+  const logs = [];
+  const got = await changeEmail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    otpProvider: f.otpProvider,
+    onLog: (m) => logs.push(m),
+    isStopped: () => false,
+    newTabTimeoutMs: 1000,
+    stepTimeoutMs: 500,
+    pollMs: 5,
+  });
+  assert.equal(got.changed, true, "changed: " + JSON.stringify(got));
+  assert.equal(f.cardBtn.clicked, 0, "the profile card never clicked");
+  assert.equal(f.rowBtn.clicked, 0, "the mail row never clicked");
+  assert.ok(logs.some((m) => /opened directly \(contact_points\)/.test(m)), "the direct entry was logged: " + JSON.stringify(logs));
+});
+
+test("changeEmail: contact_points slower than 60s fails the direct entry and falls back — the change still completes", async () => {
+  // 70s is past the new 60s goto timeout (and past the old 30s
+  // too): the direct entry must fail, Home/Settings must take
+  // over, and the change must still complete.
+  const f = accountsCenterFlow({ directEntry: true, gotoSlowMs: 70000, codeAfterNext: "reload" });
+  const logs = [];
+  const got = await changeEmail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    otpProvider: f.otpProvider,
+    onLog: (m) => logs.push(m),
+    isStopped: () => false,
+    newTabTimeoutMs: 1000,
+    stepTimeoutMs: 500,
+    pollMs: 5,
+  });
+  assert.equal(got.changed, true, "changed: " + JSON.stringify(got));
+  assert.ok(logs.some((m) => /still loading/.test(m)), "the slow goto was logged: " + JSON.stringify(logs));
+  assert.ok(!logs.some((m) => /opened directly \(contact_points\)/.test(m)), "the direct entry really failed: " + JSON.stringify(logs));
+});
+
+test("changeEmail: contact_points goto times out but the tab already landed — continues on the direct tab, no Home fallback", async () => {
+  // Live 6 Dec 2026: the goto timed out, but the navigation
+  // landed a moment later — the tab IS on contact_points with
+  // Default contact info showing. The script must continue
+  // there instead of opening Home.
+  const f = accountsCenterFlow({ directEntry: true, gotoSlowMs: 70000, gotoLate: true, codeAfterNext: "reload" });
+  const logs = [];
+  const got = await changeEmail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    otpProvider: f.otpProvider,
+    onLog: (m) => logs.push(m),
+    isStopped: () => false,
+    newTabTimeoutMs: 1000,
+    stepTimeoutMs: 500,
+    pollMs: 5,
+  });
+  assert.equal(got.changed, true, "changed: " + JSON.stringify(got));
+  assert.equal(f.cardBtn.clicked, 0, "the profile card never clicked — the direct tab was used");
+  assert.equal(f.rowBtn.clicked, 0, "the mail row never clicked");
+  assert.ok(logs.some((m) => /still loading/.test(m)), "the timed-out goto was logged: " + JSON.stringify(logs));
+  assert.ok(logs.some((m) => /opened directly \(contact_points\)/.test(m)), "the direct entry was kept: " + JSON.stringify(logs));
+  assert.ok(!logs.some((m) => /trying Home/.test(m)), "no Home fallback ran: " + JSON.stringify(logs));
+});
+
+test("changeEmail: Home fallback with Default contact info already open — skips card and mail row, clicks Add or edit contact info", async () => {
+  // Live 6 Dec 2026: the popup was already open on Home while
+  // the R1 card click failed — the script was one click away.
+  const f = accountsCenterFlow({ directEntry: "fail", homePopup: "default-contact", codeAfterNext: "reload" });
+  const logs = [];
+  const got = await changeEmail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    otpProvider: f.otpProvider,
+    onLog: (m) => logs.push(m),
+    isStopped: () => false,
+    newTabTimeoutMs: 1000,
+    stepTimeoutMs: 500,
+    pollMs: 5,
+  });
+  assert.equal(got.changed, true, "changed: " + JSON.stringify(got));
+  assert.equal(f.cardBtn.clicked, 0, "the profile card never clicked — the popup was already open");
+  assert.equal(f.rowBtn.clicked, 0, "the mail row never clicked");
+  assert.equal(f.editBtn.clicked, 1, "Add or edit contact info was clicked once");
+  assert.ok(logs.some((m) => /already open — card and mail row skipped/.test(m)), "the skip was logged: " + JSON.stringify(logs));
+});
+
+test("changeEmail: Home fallback with Your account already open — skips the card, clicks the mail row", async () => {
+  const f = accountsCenterFlow({ directEntry: "fail", homePopup: "your-account", codeAfterNext: "reload" });
+  const logs = [];
+  const got = await changeEmail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    otpProvider: f.otpProvider,
+    onLog: (m) => logs.push(m),
+    isStopped: () => false,
+    newTabTimeoutMs: 1000,
+    stepTimeoutMs: 500,
+    pollMs: 5,
+  });
+  assert.equal(got.changed, true, "changed: " + JSON.stringify(got));
+  assert.equal(f.cardBtn.clicked, 0, "the profile card never clicked — Your account was already open");
+  assert.equal(f.rowBtn.clicked, 1, "the mail row was clicked once");
+  assert.ok(logs.some((m) => /already open — card skipped/.test(m)), "the skip was logged: " + JSON.stringify(logs));
+});
+
+test("removeOldMail: Home path with neither popup open — normal R1 card click runs", async () => {
+  const f = accountsCenterFlow({ directEntry: "fail", removalEntry: "home" });
+  const got = await removeOldMail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    onLog: () => {},
+    isStopped: () => false,
+    stepTimeoutMs: 500,
+    pollMs: 5,
+  });
+  assert.equal(got.removed, true, "removed: " + JSON.stringify(got));
+  assert.equal(f.rmCardBtn.clicked, 1, "the Home card was clicked (normal R1 path)");
+  assert.equal(f.rmRowBtn.clicked, 1, "the mail row was clicked");
+  assert.equal(f.rmOldRowBtn.clicked, 1, "the old-mail row was clicked once");
+  assert.equal(f.rmDeleteBtn.clicked, 1, "Delete was clicked once");
+});
+
+test("removeOldMail: Home path with Default contact info already open — skips card and mail row", async () => {
+  const f = accountsCenterFlow({ directEntry: "fail", removalEntry: "home-default-popup" });
+  const logs = [];
+  const got = await removeOldMail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    onLog: (m) => logs.push(m),
+    isStopped: () => false,
+    stepTimeoutMs: 500,
+    pollMs: 5,
+  });
+  assert.equal(got.removed, true, "removed: " + JSON.stringify(got));
+  assert.equal(f.rmCardBtn.clicked, 0, "the Home card never clicked — the popup was already open");
+  assert.equal(f.rmRowBtn.clicked, 0, "the mail row never clicked");
+  assert.equal(f.rmEditBtn.clicked, 1, "Add or edit contact info was clicked once");
+  assert.ok(logs.some((m) => /already open — card and mail row skipped/.test(m)), "the skip was logged: " + JSON.stringify(logs));
+});
+
+test("removeOldMail: Home path with Your account already open — skips the card, clicks the mail row", async () => {
+  const f = accountsCenterFlow({ directEntry: "fail", removalEntry: "home-your-account" });
+  const logs = [];
+  const got = await removeOldMail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    onLog: (m) => logs.push(m),
+    isStopped: () => false,
+    stepTimeoutMs: 500,
+    pollMs: 5,
+  });
+  assert.equal(got.removed, true, "removed: " + JSON.stringify(got));
+  assert.equal(f.rmCardBtn.clicked, 0, "the Home card never clicked — Your account was already open");
+  assert.equal(f.rmRowBtn.clicked, 1, "the mail row was clicked once");
+  assert.ok(logs.some((m) => /already open — card skipped/.test(m)), "the skip was logged: " + JSON.stringify(logs));
 });
 
 // ---------- PR #18 retry path: already-logged-in accounts ----------
