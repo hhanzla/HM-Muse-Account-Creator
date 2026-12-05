@@ -3324,6 +3324,14 @@ const AC_HOME_AFTER_CHANGE_TEXT = [
   "Meta Security Checkup",
   "More from Meta",
 ].join("\n");
+// Home loaded, but the domain-mail card has not landed yet
+// (verification still in flight after the auto-reload).
+const AC_HOME_LOADING_TEXT = [
+  "Home",
+  "Manage your settings across your profiles and Meta devices all in one place.",
+  "Meta Security Checkup",
+  "More from Meta",
+].join("\n");
 const AC_YOUR_ACCOUNT_AFTER_CHANGE_TEXT = [
   "Your account",
   "muse9xxxx@devlink.bond",
@@ -3518,11 +3526,16 @@ function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "r
   // creation-Gmail card), "home" (Home after the change, muse-mail
   // card, no navigation needed), "contact" (Contact info after the
   // change, both mails), "delayed-home" (Home root, empty until
-  // the reload settles — the one-shot R1 click would miss it).
+  // the reload settles — the one-shot R1 click would miss it),
+  // "delayed-mail" (Home loaded, but the domain-mail card lands
+  // only after the verification reload — the mail wait polls).
   if (removalEntry === "home") {
     show("https://accountscenter.meta.com/", AC_HOME_AFTER_CHANGE_TEXT, [rmCardBtn]);
   } else if (removalEntry === "contact") {
     show("https://accountscenter.meta.com/account_overview/contact_points", AC_CONTACT_INFO_BOTH_TEXT, rmContactEls);
+  } else if (removalEntry === "delayed-mail") {
+    show("https://accountscenter.meta.com/", AC_HOME_LOADING_TEXT, []);
+    setTimeout(() => show("https://accountscenter.meta.com/", AC_HOME_AFTER_CHANGE_TEXT, [rmCardBtn]), 100);
   } else if (removalEntry === "delayed-home") {
     show("https://accountscenter.meta.com/", "", []);
     setTimeout(() => show("https://accountscenter.meta.com/", AC_HOME_AFTER_CHANGE_TEXT, [rmCardBtn]), 100);
@@ -4016,6 +4029,60 @@ test("removeOldMail: the Home card appears only after the reload settles — pol
   });
   assert.equal(got.removed, true, "removed: " + JSON.stringify(got));
   assert.equal(f.rmCardBtn.clicked, 1, "the late card was clicked once it appeared");
+  assert.equal(f.rmDeleteBtn.clicked, 1, "Delete was clicked once");
+  assert.ok(/auth\.meta\.com/i.test(f.acPage.url()), "the tab ended on the Meta login page: " + f.acPage.url());
+});
+
+test("changeEmail: code entry clicks Next once, page auto-reloads to Home — no script-side navigation", async () => {
+  // FINAL spec (Hanzla, 5 Dec 19:05): code enter → click Next →
+  // don't reload — the page auto-reloads by itself after Next.
+  // The change flow performs zero navigations after the code.
+  const f = accountsCenterFlow({ codeAfterNext: "reload" });
+  let gotos = 0;
+  const prevGoto = f.acPage.goto.bind(f.acPage);
+  f.acPage.goto = async (url) => { gotos++; await prevGoto(url); };
+  const got = await changeEmail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    otpProvider: f.otpProvider,
+    onLog: () => {},
+    isStopped: () => false,
+    newTabTimeoutMs: 1000,
+    stepTimeoutMs: 100,
+    pollMs: 5,
+  });
+  assert.equal(got.changed, true, "changed: " + JSON.stringify(got));
+  assert.equal(f.codeNextBtn.clicked, 1, "the code popup's Next was clicked exactly once");
+  assert.equal(f.doneBtn.clicked, 0, "no Done exists on the auto-reload path");
+  assert.equal(gotos, 0, "no goto/reload by the script anywhere in the change flow");
+  assert.ok(f.shownTexts.includes(AC_HOME_AFTER_CHANGE_TEXT), "the page auto-reloaded to Home with the muse mail");
+});
+
+test("removeOldMail: the domain-mail card lands only after the verification reload — polling waits, removal completes", async () => {
+  // The domain mail appears on the Home tab only once verified
+  // (Hanzla, 5 Dec 2026): Home is loaded but the card lands
+  // late, after the auto-reload. The mail wait polls for it —
+  // no goto, no forced reload.
+  const f = accountsCenterFlow({ removalEntry: "delayed-mail" });
+  let gotos = 0;
+  const prevGoto = f.acPage.goto.bind(f.acPage);
+  f.acPage.goto = async (url) => { gotos++; await prevGoto(url); };
+  f.context.openTab(f.acPage);
+  const got = await removeOldMail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    onLog: () => {},
+    isStopped: () => false,
+    stepTimeoutMs: 500,
+    pollMs: 5,
+  });
+  assert.equal(got.removed, true, "removed: " + JSON.stringify(got));
+  assert.equal(gotos, 0, "no goto — the tab was already on Home");
+  assert.equal(f.rmCardBtn.clicked, 1, "the late domain-mail card was clicked once it landed");
   assert.equal(f.rmDeleteBtn.clicked, 1, "Delete was clicked once");
   assert.ok(/auth\.meta\.com/i.test(f.acPage.url()), "the tab ended on the Meta login page: " + f.acPage.url());
 });
