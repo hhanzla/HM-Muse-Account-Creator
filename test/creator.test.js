@@ -3290,9 +3290,13 @@ const AC_ADD_EMAIL_TEXT = [
   "Enter email",
   "Next",
 ].join("\n");
+// The LIVE code popup (5 Dec 2026, Hanzla's screenshot): the
+// heading is "Enter your confirmation code" and the note names
+// the domain mail — that note is what the old mail check
+// false-positived on while the popup was still open.
 const AC_CODE_TEXT = [
-  "Enter the code",
-  "We sent a code to muse9xxxx@devlink.bond",
+  "Enter your confirmation code",
+  "We sent an email with your confirmation code to muse9xxxx@devlink.bond",
   "Next",
 ].join("\n");
 // What the code popup shows after its Next is clicked (the
@@ -3387,7 +3391,7 @@ const AC_LOGIN_TEXT = [
 // "Password, security, personal details" — the live 3 Dec 23:08
 // screenshot, where the subtitle was visible while the title was
 // still loading).
-function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "role-button", emailInputShape = "email-type", noOldRow = false, noConfirmDelete = false, codeAfterNext = "done", removalEntry = "pre-change" } = {}) {
+function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "role-button", emailInputShape = "email-type", noOldRow = false, noConfirmDelete = false, codeAfterNext = "done", removalEntry = "pre-change", hiddenNextFirst = false, staleCardBehindPopup = false } = {}) {
   const gmail = "hanzlahorror@gmail.com";
   const domainMail = "muse9xxxx@devlink.bond";
   // Whether the mail change already happened (the removal-entry
@@ -3418,6 +3422,13 @@ function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "r
   const editBtn = new FakeEl({ tag: "button", text: "Add or edit contact info" });
   const rowBtn = new FakeEl({ tag: "button", text: gmail });
   const cardBtn = new FakeEl({ tag: "button", text: gmail + "\n1 profile" });
+  // The live "Your account" popup (5 Dec 19:30) keeps the Home
+  // card mounted behind the modal: TWO controls match the mail —
+  // the covered card first in DOM order, then the real popup row.
+  // staleCardBehindPopup: the card stays mounted (hidden) behind
+  // the popup — the row click must skip it, not wait on it.
+  const staleCardBtn = new FakeEl({ tag: "button", text: gmail + "\n1 profile" });
+  staleCardBtn.visible = false;
   const metaRowEl = new FakeEl({
     tag: "div",
     attrs: metaRow === "role-button" ? { role: "button" } : {},
@@ -3458,9 +3469,16 @@ function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "r
   // blue "Next" button. codeAfterNext: "done" (default — Next
   // opens a Done popup, then the mail), "reload" (Next reloads to
   // Home with the muse mail, no Done), "no-next" (the code popup
-  // has no Next button at all).
-  const codeEls = codeAfterNext === "no-next" ? [codeInput] : [codeInput, codeNextBtn];
+  // has no Next button at all), "stuck" (Next is clicked but
+  // nothing happens — the popup stays open, live 5 Dec 19:25).
+  // hiddenNextFirst: a hidden "Next" sits earlier in DOM order
+  // than the popup's Next (the underlying page's button behind
+  // the modal, live 5 Dec 19:27) — the scan must skip it.
+  const hiddenNextBtn = new FakeEl({ tag: "button", text: "Next" });
+  hiddenNextBtn.visible = false;
+  const codeEls = codeAfterNext === "no-next" ? [codeInput] : hiddenNextFirst ? [codeInput, hiddenNextBtn, codeNextBtn] : [codeInput, codeNextBtn];
   codeNextBtn.onClick = () => {
+    if (codeAfterNext === "stuck") return; // click lands, popup stays open
     mailChanged = true; // the code was accepted — the mail is added
     if (codeAfterNext === "reload") {
       show("https://accountscenter.meta.com/", AC_HOME_AFTER_CHANGE_TEXT, [rmCardBtn]);
@@ -3473,7 +3491,7 @@ function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "r
   addNewBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_MENU_TEXT, [addEmailBtn]);
   editBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_CONTACT_INFO_TEXT, [addNewBtn]);
   rowBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_DEFAULT_CONTACT_TEXT, [editBtn]);
-  cardBtn.onClick = () => show("https://accountscenter.meta.com/account_overview", AC_YOUR_ACCOUNT_TEXT, [rowBtn]);
+  cardBtn.onClick = () => show("https://accountscenter.meta.com/account_overview", AC_YOUR_ACCOUNT_TEXT, staleCardBehindPopup ? [staleCardBtn, rowBtn] : [rowBtn]);
   metaRowEl.onClick = () => context.openTab(acPage);
   // Removal views (5 Dec 2026 dictation): the same popups, but
   // now the muse mail is the default and the old Gmail is the
@@ -3548,7 +3566,7 @@ function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "r
     if (otpThrows) throw otpThrows;
     return { code: otpCode };
   };
-  return { page: musePage, context, acPage, gmail, domainMail, emailInput, codeInput, doneBtn, nextBtn, codeNextBtn, metaRowEl, otpProvider, calls, rmCardBtn, rmRowBtn, rmEditBtn, rmMuseRowBtn, rmOldRowBtn, rmDeleteOptionBtn, rmDeleteBtn, rmCancelBtn, shownTexts };
+  return { page: musePage, context, acPage, gmail, domainMail, emailInput, codeInput, doneBtn, nextBtn, codeNextBtn, hiddenNextBtn, staleCardBtn, rowBtn, metaRowEl, otpProvider, calls, rmCardBtn, rmRowBtn, rmEditBtn, rmMuseRowBtn, rmOldRowBtn, rmDeleteOptionBtn, rmDeleteBtn, rmCancelBtn, shownTexts };
 }
 
 test("changeEmail: the full dictated flow adds the muse mail and clicks Done", async () => {
@@ -4058,6 +4076,104 @@ test("changeEmail: code entry clicks Next once, page auto-reloads to Home — no
   assert.equal(f.doneBtn.clicked, 0, "no Done exists on the auto-reload path");
   assert.equal(gotos, 0, "no goto/reload by the script anywhere in the change flow");
   assert.ok(f.shownTexts.includes(AC_HOME_AFTER_CHANGE_TEXT), "the page auto-reloaded to Home with the muse mail");
+});
+
+test("changeEmail: code Next click does nothing, popup stays open — fails loudly, change NOT declared", async () => {
+  // Live 5 Dec 19:25 (muse11fkxo): the code was entered, the
+  // log said "Code Next clicked", yet the popup stayed open —
+  // and the change was declared complete anyway, because the
+  // popup's own "We sent an email ... to <domain mail>" text
+  // satisfied the mail check. The popup-gone gate must fail
+  // loudly instead, and the mail must never be declared changed
+  // while the popup is open.
+  const f = accountsCenterFlow({ codeAfterNext: "stuck" });
+  const logs = [];
+  const got = await changeEmail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    otpProvider: f.otpProvider,
+    onLog: (m) => logs.push(m),
+    isStopped: () => false,
+    newTabTimeoutMs: 1000,
+    stepTimeoutMs: 100,
+    pollMs: 5,
+  });
+  assert.equal(got.changed, false, "changed: " + JSON.stringify(got));
+  assert.match(got.reason, /did not submit the confirmation code/, "reason: " + got.reason);
+  assert.equal(f.codeNextBtn.clicked, 1, "Next was clicked once");
+  assert.ok(!logs.some((m) => /Email changed to/.test(m)), "the change was never declared complete");
+});
+
+test("changeEmail: a hidden Next earlier in DOM order is skipped — the visible popup Next is clicked", async () => {
+  // Live 5 Dec 19:27: the code popup's Next is a div[role=button]
+  // and an earlier "Next" in DOM order (the underlying page's
+  // button behind the modal) was returned first — its click timed
+  // out, the error was swallowed, and the real button was never
+  // tried. findControlMatching must skip hidden matches.
+  const f = accountsCenterFlow({ codeAfterNext: "reload", hiddenNextFirst: true });
+  const got = await changeEmail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    otpProvider: f.otpProvider,
+    onLog: () => {},
+    isStopped: () => false,
+    newTabTimeoutMs: 1000,
+    stepTimeoutMs: 100,
+    pollMs: 5,
+  });
+  assert.equal(got.changed, true, "changed: " + JSON.stringify(got));
+  assert.equal(f.codeNextBtn.clicked, 1, "the visible popup Next was clicked");
+  assert.equal(f.hiddenNextBtn.clicked, 0, "the hidden Next was never clicked");
+});
+
+test("changeEmail: the code Next click throws — fails loudly instead of reporting success", async () => {
+  // clickControlMatching must return null when the Playwright
+  // click throws/times out, not the label as success.
+  const f = accountsCenterFlow({ codeAfterNext: "reload" });
+  f.codeNextBtn.onClick = () => { throw new Error("locator.click: Timeout 5000ms exceeded"); };
+  const got = await changeEmail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    otpProvider: f.otpProvider,
+    onLog: () => {},
+    isStopped: () => false,
+    newTabTimeoutMs: 1000,
+    stepTimeoutMs: 100,
+    pollMs: 5,
+  });
+  assert.equal(got.changed, false, "changed: " + JSON.stringify(got));
+  assert.match(got.reason, /Could not find Next after entering the code/, "reason: " + got.reason);
+});
+
+test("changeEmail: Home card mounted behind the Your-account popup is skipped — the visible mail row is clicked", async () => {
+  // Live 5 Dec 19:30: on the "Your account" popup the script
+  // took ~40-50s to click the mail row — the Home card stayed
+  // mounted behind the modal, its click timed out after 5s, then
+  // the expect-wait burned the full 30s before the real row was
+  // tried. clickExpecting must skip the hidden match outright,
+  // so the click lands on the visible row at once.
+  const f = accountsCenterFlow({ staleCardBehindPopup: true });
+  const got = await changeEmail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    otpProvider: f.otpProvider,
+    onLog: () => {},
+    isStopped: () => false,
+    newTabTimeoutMs: 1000,
+    stepTimeoutMs: 100,
+    pollMs: 5,
+  });
+  assert.equal(got.changed, true, "changed: " + JSON.stringify(got));
+  assert.equal(f.rowBtn.clicked, 1, "the visible mail row was clicked");
+  assert.equal(f.staleCardBtn.clicked, 0, "the covered Home card was never clicked");
 });
 
 test("removeOldMail: the domain-mail card lands only after the verification reload — polling waits, removal completes", async () => {
