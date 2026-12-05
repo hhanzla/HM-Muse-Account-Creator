@@ -398,7 +398,7 @@ test("submitFormForInput: the code form's own Verify submit is used", async () =
   const verify = form.append(new FakeEl({ tag: "button", attrs: { type: "submit" }, text: "Verify" }));
   const page = new FakePage(root, { url: "https://muse.ai/" });
   const found = await findCodeInput(page);
-assert.ok(found, "code input found");
+  assert.ok(found, "code input found");
   const clicked = await submitFormForInput(page, found.el, /confirm|verify|continue|submit/i);
   assert.equal(clicked, "Verify");
   assert.equal(verify.clicked, 1);
@@ -1598,7 +1598,7 @@ function signupFlowUnknownThenWaitlist({ unknownMs = 0, stuck = false } = {}) {
       setTimeout(() => page.setState("https://muse.ai/", WAITLIST_TEXT), unknownMs);
     }
   };
-return { page, root, sentAt: () => sentAt };
+  return { page, root, sentAt: () => sentAt };
 }
 
 test("createAccount: profile form after the code is filled, then the waitlist branch runs", async () => {
@@ -1998,7 +1998,7 @@ test("createAccount: a disclosure that does not advance after Continue fails wit
   const provider = recordingProvider([], () => ({
     code: "399912",
     dateMs: sentAt() + 50,
-from: "notification@email.meta.com",
+    from: "notification@email.meta.com",
     subject: "Use code 399912 to log in",
   }));
   const restore = stubPlaywright(page);
@@ -2398,7 +2398,7 @@ test("createAccount: a profile submit still showing 'Creating account…' waits 
       profilePollIntervalMs: 50,
       profilePollWindowMs: 5000,
     });
-assert.ok(
+    assert.ok(
       logs.some((m) => /Account is still being created — waiting… \(\d+s\/\d+s\)/.test(m)),
       "the poll waited out the mid-submit state"
     );
@@ -2798,7 +2798,7 @@ test("waitForExistingAccountAdvance: a 'can't create' popup fails the mail with 
         onLog: () => {},
         isStopped: () => false,
         intervalMs: 10,
-windowMs: 30000,
+        windowMs: 30000,
       }),
     (err) => {
       assert.equal(err.code, "CANT_CREATE");
@@ -3198,7 +3198,7 @@ test("openSettings: no Settings control → not opened, with a clear reason", as
   const got = await openSettings({
     page,
     context,
-onLog: () => {},
+    onLog: () => {},
     isStopped: () => false,
   });
   assert.equal(got.opened, false);
@@ -3314,7 +3314,7 @@ const AC_DONE_TEXT = [
 // "Password, security, personal details" — the live 3 Dec 23:08
 // screenshot, where the subtitle was visible while the title was
 // still loading).
-function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "role-button" } = {}) {
+function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "role-button", emailInputShape = "email-type" } = {}) {
   const gmail = "hanzlahorror@gmail.com";
   const domainMail = "muse9xxxx@devlink.bond";
   const museRoot = new FakeEl({ tag: "div" });
@@ -3322,7 +3322,15 @@ function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "r
   const acRoot = new FakeEl({ tag: "div" });
   const acPage = new FakePage(acRoot, { url: "https://accountscenter.meta.com/" });
   const context = fakeContext([musePage]);
-  const emailInput = new FakeEl({ tag: "input", attrs: { type: "email", placeholder: "Enter email" } });
+  // emailInputShape: "email-type" (default — the input the 3 Dec
+  // fake used) or "bare-dialog" (the LIVE 5 Dec 2026 Meta shape: a
+  // bare type=text input with no email attributes at all, inside a
+  // role=dialog — its "Enter email address" grey text is a floating
+  // label, not a placeholder attribute).
+  const emailInput = new FakeEl({
+    tag: "input",
+    attrs: emailInputShape === "bare-dialog" ? { type: "text" } : { type: "email", placeholder: "Enter email" },
+  });
   const codeInput = new FakeEl({ tag: "input", attrs: { inputmode: "numeric" } });
   const doneBtn = new FakeEl({ tag: "button", text: "Done" });
   const nextBtn = new FakeEl({ tag: "button", text: "Next" });
@@ -3346,9 +3354,15 @@ function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "r
     acPage.setState(url, text);
     acRoot.replaceChildren(...els);
   };
+  let addEmailEls = [emailInput, nextBtn];
+  if (emailInputShape === "bare-dialog") {
+    const dialog = new FakeEl({ tag: "div", attrs: { role: "dialog" } });
+    dialog.append(emailInput);
+    addEmailEls = [dialog, nextBtn];
+  }
   doneBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_DONE_TEXT, []);
   nextBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_CODE_TEXT, [codeInput, doneBtn]);
-  addEmailBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_ADD_EMAIL_TEXT, [emailInput, nextBtn]);
+  addEmailBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_ADD_EMAIL_TEXT, addEmailEls);
   addNewBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_MENU_TEXT, [addEmailBtn]);
   editBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_CONTACT_INFO_TEXT, [addNewBtn]);
   rowBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_DEFAULT_CONTACT_TEXT, [editBtn]);
@@ -3522,6 +3536,76 @@ test("changeEmail: the code never arrives — fails, mail entered but Done never
   assert.match(got.reason, /No OTP arrived/);
   assert.equal(f.emailInput.value, f.domainMail, "the mail was entered before the code wait");
   assert.equal(f.doneBtn.clicked, 0, "Done was never clicked without a code");
+});
+
+// ---------- findEmailInput: Meta's bare Add-email input (live 5 Dec 2026) ----------
+// The live "Add email address" popup's input has no email attributes
+// at all — bare type=text, no placeholder/name/inputmode — so the
+// five email-shaped selectors all miss it. The finder must fall
+// back to the dialog input, the single input on the page, and
+// polling for a late-mounting input.
+
+test("findEmailInput: a bare text input inside a role=dialog is found", async () => {
+  const root = new FakeEl({ tag: "div" });
+  const dialog = root.append(new FakeEl({ tag: "div", attrs: { role: "dialog" } }));
+  const input = dialog.append(new FakeEl({ tag: "input", attrs: { type: "text" } }));
+  root.append(new FakeEl({ tag: "button", text: "Next" }));
+  const page = new FakePage(root, { url: "https://accountscenter.meta.com/account_overview/contact_points" });
+  const found = await findEmailInput(page);
+  assert.ok(found, "the bare dialog input was found");
+  await found.fill("muse10jgzg@devlink.bond");
+  assert.equal(input.value, "muse10jgzg@devlink.bond");
+});
+
+test("findEmailInput: the only input on the page is found when it has no email attributes", async () => {
+  const root = new FakeEl({ tag: "div" });
+  const input = root.append(new FakeEl({ tag: "input", attrs: { type: "text" } }));
+  const page = new FakePage(root, { url: "https://accountscenter.meta.com/account_overview/contact_points" });
+  const found = await findEmailInput(page);
+  assert.ok(found, "the single bare input was found");
+  await found.fill("muse10jgzg@devlink.bond");
+  assert.equal(input.value, "muse10jgzg@devlink.bond");
+});
+
+test("findEmailInput: two bare inputs and no email attributes — returns null, never guesses", async () => {
+  const root = new FakeEl({ tag: "div" });
+  root.append(new FakeEl({ tag: "input", attrs: { type: "text" } }));
+  root.append(new FakeEl({ tag: "input", attrs: { type: "text" } }));
+  const page = new FakePage(root, { url: "https://accountscenter.meta.com/account_overview/contact_points" });
+  const found = await findEmailInput(page);
+  assert.equal(found, null, "with two bare inputs there is no safe guess");
+});
+
+test("findEmailInput: polls until the input mounts", async () => {
+  const root = new FakeEl({ tag: "div" });
+  const page = new FakePage(root, { url: "https://accountscenter.meta.com/account_overview/contact_points" });
+  let input = null;
+  setTimeout(() => {
+    input = root.append(new FakeEl({ tag: "input", attrs: { type: "text" } }));
+  }, 30);
+  const found = await findEmailInput(page, { timeoutMs: 500, pollMs: 10 });
+  assert.ok(found, "the late-mounting input was found by polling");
+  await found.fill("muse10jgzg@devlink.bond");
+  assert.equal(input.value, "muse10jgzg@devlink.bond");
+});
+
+test("changeEmail: Add email with Meta's bare dialog input (live 5 Dec shape) — the full flow still completes", async () => {
+  const f = accountsCenterFlow({ emailInputShape: "bare-dialog" });
+  const got = await changeEmail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    otpProvider: f.otpProvider,
+    onLog: () => {},
+    isStopped: () => false,
+    newTabTimeoutMs: 1000,
+    stepTimeoutMs: 100,
+    pollMs: 5,
+  });
+  assert.equal(got.changed, true, "changed: " + JSON.stringify(got));
+  assert.equal(f.emailInput.value, f.domainMail, "the muse mail was entered in the bare dialog input");
+  assert.equal(f.doneBtn.clicked, 1, "Done was clicked once");
 });
 
 // ---------- headed mode: the Settings hold ----------
