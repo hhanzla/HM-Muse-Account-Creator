@@ -3293,6 +3293,13 @@ const AC_ADD_EMAIL_TEXT = [
 const AC_CODE_TEXT = [
   "Enter the code",
   "We sent a code to muse9xxxx@devlink.bond",
+  "Next",
+].join("\n");
+// What the code popup shows after its Next is clicked (the
+// "done" shape): a Done button to confirm.
+const AC_CODE_DONE_TEXT = [
+  "Enter the code",
+  "Code confirmed",
   "Done",
 ].join("\n");
 const AC_DONE_TEXT = [
@@ -3372,7 +3379,7 @@ const AC_LOGIN_TEXT = [
 // "Password, security, personal details" — the live 3 Dec 23:08
 // screenshot, where the subtitle was visible while the title was
 // still loading).
-function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "role-button", emailInputShape = "email-type", noOldRow = false, noConfirmDelete = false } = {}) {
+function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "role-button", emailInputShape = "email-type", noOldRow = false, noConfirmDelete = false, codeAfterNext = "done" } = {}) {
   const gmail = "hanzlahorror@gmail.com";
   const domainMail = "muse9xxxx@devlink.bond";
   const museRoot = new FakeEl({ tag: "div" });
@@ -3392,6 +3399,7 @@ function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "r
   const codeInput = new FakeEl({ tag: "input", attrs: { inputmode: "numeric" } });
   const doneBtn = new FakeEl({ tag: "button", text: "Done" });
   const nextBtn = new FakeEl({ tag: "button", text: "Next" });
+  const codeNextBtn = new FakeEl({ tag: "button", text: "Next" });
   const addEmailBtn = new FakeEl({ tag: "button", text: "Add email" });
   const addNewBtn = new FakeEl({ tag: "button", text: "Add new contact info" });
   const editBtn = new FakeEl({ tag: "button", text: "Add or edit contact info" });
@@ -3430,7 +3438,20 @@ function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "r
     addEmailEls = [dialog, nextBtn];
   }
   doneBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_DONE_TEXT, []);
-  nextBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_CODE_TEXT, [codeInput, doneBtn]);
+  // After the code is entered, the LIVE popup (5 Dec 2026) has a
+  // blue "Next" button. codeAfterNext: "done" (default — Next
+  // opens a Done popup, then the mail), "reload" (Next reloads to
+  // Home with the muse mail, no Done), "no-next" (the code popup
+  // has no Next button at all).
+  const codeEls = codeAfterNext === "no-next" ? [codeInput] : [codeInput, codeNextBtn];
+  codeNextBtn.onClick = () => {
+    if (codeAfterNext === "reload") {
+      show("https://accountscenter.meta.com/", AC_HOME_AFTER_CHANGE_TEXT, [rmCardBtn]);
+    } else {
+      show("https://accountscenter.meta.com/account_overview/contact_points", AC_CODE_DONE_TEXT, [doneBtn]);
+    }
+  };
+  nextBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_CODE_TEXT, codeEls);
   addEmailBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_ADD_EMAIL_TEXT, addEmailEls);
   addNewBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_MENU_TEXT, [addEmailBtn]);
   editBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_CONTACT_INFO_TEXT, [addNewBtn]);
@@ -3486,7 +3507,7 @@ function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "r
     if (otpThrows) throw otpThrows;
     return { code: otpCode };
   };
-  return { page: musePage, context, acPage, gmail, domainMail, emailInput, codeInput, doneBtn, nextBtn, metaRowEl, otpProvider, calls, rmCardBtn, rmRowBtn, rmEditBtn, rmMuseRowBtn, rmOldRowBtn, rmDeleteOptionBtn, rmDeleteBtn, rmCancelBtn, shownTexts };
+  return { page: musePage, context, acPage, gmail, domainMail, emailInput, codeInput, doneBtn, nextBtn, codeNextBtn, metaRowEl, otpProvider, calls, rmCardBtn, rmRowBtn, rmEditBtn, rmMuseRowBtn, rmOldRowBtn, rmDeleteOptionBtn, rmDeleteBtn, rmCancelBtn, shownTexts };
 }
 
 test("changeEmail: the full dictated flow adds the muse mail and clicks Done", async () => {
@@ -3645,6 +3666,73 @@ test("changeEmail: the code never arrives — fails, mail entered but Done never
   assert.match(got.reason, /No OTP arrived/);
   assert.equal(f.emailInput.value, f.domainMail, "the mail was entered before the code wait");
   assert.equal(f.doneBtn.clicked, 0, "Done was never clicked without a code");
+});
+
+// ---------- changeEmail step 8: the code popup's Next button (live 5 Dec 2026) ----------
+// Meta's live "Enter your confirmation code" popup has a blue
+// "Next" button, not "Done" — the old one-shot Done click sat
+// with the code filled in and failed (muse11fkxo). After the
+// code, Next is clicked (polling), then EITHER a Done popup
+// appears OR the page reloads with the new mail already showing.
+
+test("changeEmail: after the code, Next then Done — the mail change completes", async () => {
+  const f = accountsCenterFlow();
+  const got = await changeEmail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    otpProvider: f.otpProvider,
+    onLog: () => {},
+    isStopped: () => false,
+    newTabTimeoutMs: 1000,
+    stepTimeoutMs: 100,
+    pollMs: 5,
+  });
+  assert.equal(got.changed, true, "changed: " + JSON.stringify(got));
+  assert.equal(f.codeNextBtn.clicked, 1, "the code popup's Next was clicked");
+  assert.equal(f.doneBtn.clicked, 1, "Done was clicked after Next");
+  assert.equal(f.codeInput.value, "123456", "the code was pasted");
+});
+
+test("changeEmail: after the code, Next reloads to Home with the muse mail (no Done) — the mail change completes", async () => {
+  const f = accountsCenterFlow({ codeAfterNext: "reload" });
+  const got = await changeEmail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    otpProvider: f.otpProvider,
+    onLog: () => {},
+    isStopped: () => false,
+    newTabTimeoutMs: 1000,
+    stepTimeoutMs: 100,
+    pollMs: 5,
+  });
+  assert.equal(got.changed, true, "changed: " + JSON.stringify(got));
+  assert.equal(f.codeNextBtn.clicked, 1, "the code popup's Next was clicked");
+  assert.equal(f.doneBtn.clicked, 0, "no Done exists on the reload path");
+  assert.ok(f.shownTexts.includes(AC_HOME_AFTER_CHANGE_TEXT), "the page reloaded to Home with the muse mail");
+});
+
+test("changeEmail: no Next button after the code — fails, Done never clicked", async () => {
+  const f = accountsCenterFlow({ codeAfterNext: "no-next" });
+  const got = await changeEmail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    otpProvider: f.otpProvider,
+    onLog: () => {},
+    isStopped: () => false,
+    newTabTimeoutMs: 1000,
+    stepTimeoutMs: 100,
+    pollMs: 5,
+  });
+  assert.equal(got.changed, false);
+  assert.match(got.reason, /Could not find Next after entering the code/);
+  assert.equal(f.codeInput.value, "123456", "the code was entered before the Next wait");
+  assert.equal(f.doneBtn.clicked, 0, "Done was never clicked without Next");
 });
 
 // ---------- findEmailInput: Meta's bare Add-email input (live 5 Dec 2026) ----------
