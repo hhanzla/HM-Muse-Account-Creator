@@ -30,6 +30,7 @@ const {
   bypassWaitlist,
   openSettings,
   changeEmail,
+  removeOldMail,
   findEmailInput,
   findCodeInput,
   findProfileForm,
@@ -3303,6 +3304,63 @@ const AC_DONE_TEXT = [
   "Add new contact info",
 ].join("\n");
 
+// ---------- removal views (5 Dec 2026, live dictation) ----------
+// After the mail change + reload, Home shows the MUSE mail card;
+// the removal walks card -> Your account -> Default contact info
+// -> Contact info (BOTH mails) -> old-mail popup -> Delete
+// confirmation -> toast -> Meta login page.
+const AC_HOME_AFTER_CHANGE_TEXT = [
+  "Home",
+  "Manage your settings across your profiles and Meta devices all in one place.",
+  "muse9xxxx@devlink.bond",
+  "1 profile",
+  "Meta Security Checkup",
+  "More from Meta",
+].join("\n");
+const AC_YOUR_ACCOUNT_AFTER_CHANGE_TEXT = [
+  "Your account",
+  "muse9xxxx@devlink.bond",
+  "This is your default contact info. It helps you recognize your account.",
+  "Muse",
+  "Add more",
+].join("\n");
+const AC_DEFAULT_CONTACT_AFTER_CHANGE_TEXT = [
+  "Default contact info",
+  "Use this to recognize your account across Meta apps. Changing your default won't change how you get notifications or log in.",
+  "Preview",
+  "Meta Account",
+  "muse9xxxx@devlink.bond",
+  "Default",
+  "muse9xxxx@devlink.bond",
+  "hanzlahorror@gmail.com",
+  "Add or edit contact info",
+].join("\n");
+const AC_CONTACT_INFO_BOTH_TEXT = [
+  "Contact info",
+  "Use this info to log in or recover your profiles and devices in this Meta Account.",
+  "muse9xxxx@devlink.bond",
+  "hanzlahorror@gmail.com",
+  "See notification preferences",
+  "Add new contact info",
+].join("\n");
+const AC_OLD_MAIL_TEXT = [
+  "hanzlahorror@gmail.com",
+  "Manage visibility",
+  "Delete email address",
+].join("\n");
+const AC_DELETE_CONFIRM_TEXT = [
+  "Delete email address?",
+  "You'll no longer be able to use this email address to log in, reset your password or receive notifications. If this is the only contact info in this Meta Account, you may not be able to delete it.",
+  "Delete",
+  "Cancel",
+].join("\n");
+const AC_TOAST_TEXT = "Email address deleted";
+const AC_LOGIN_TEXT = [
+  "Log in with your Meta Account",
+  "m*******g@d*****.bond",
+  "Use another account",
+].join("\n");
+
 // A fake Accounts Center tab whose views swap as the flow is
 // clicked through, like the real route changes (the URL moves with
 // each step). Returns the pages plus handles to assert on.
@@ -3314,7 +3372,7 @@ const AC_DONE_TEXT = [
 // "Password, security, personal details" — the live 3 Dec 23:08
 // screenshot, where the subtitle was visible while the title was
 // still loading).
-function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "role-button", emailInputShape = "email-type" } = {}) {
+function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "role-button", emailInputShape = "email-type", noOldRow = false, noConfirmDelete = false } = {}) {
   const gmail = "hanzlahorror@gmail.com";
   const domainMail = "muse9xxxx@devlink.bond";
   const museRoot = new FakeEl({ tag: "div" });
@@ -3350,7 +3408,12 @@ function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "r
     metaRowEl.append(new FakeEl({ tag: "span", text: "Meta Account" }));
     metaRowEl.append(new FakeEl({ tag: "span", text: "Password, security, personal details" }));
   }
+  // Every view the fixture shows, in order — lets a test assert
+  // a transient view (the deletion toast) was shown even after
+  // the page moved on to the login page.
+  const shownTexts = [];
   const show = (url, text, els) => {
+    shownTexts.push(text);
     acPage.setState(url, text);
     acRoot.replaceChildren(...els);
   };
@@ -3374,6 +3437,46 @@ function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "r
   rowBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_DEFAULT_CONTACT_TEXT, [editBtn]);
   cardBtn.onClick = () => show("https://accountscenter.meta.com/account_overview", AC_YOUR_ACCOUNT_TEXT, [rowBtn]);
   metaRowEl.onClick = () => context.openTab(acPage);
+  // Removal views (5 Dec 2026 dictation): the same popups, but
+  // now the muse mail is the default and the old Gmail is the
+  // 2nd contact row.
+  const rmCardBtn = new FakeEl({ tag: "button", text: domainMail + "\n1 profile" });
+  const rmRowBtn = new FakeEl({ tag: "button", text: domainMail });
+  const rmEditBtn = new FakeEl({ tag: "button", text: "Add or edit contact info" });
+  const rmMuseRowBtn = new FakeEl({ tag: "button", text: domainMail });
+  const rmOldRowBtn = new FakeEl({ tag: "button", text: gmail });
+  const rmAddNewBtn = new FakeEl({ tag: "button", text: "Add new contact info" });
+  const rmManageBtn = new FakeEl({ tag: "button", text: "Manage visibility" });
+  const rmDeleteOptionBtn = new FakeEl({ tag: "button", text: "Delete email address" });
+  const rmDeleteBtn = new FakeEl({ tag: "button", text: "Delete" });
+  const rmCancelBtn = new FakeEl({ tag: "button", text: "Cancel" });
+  // The Contact info view lists the muse mail first and the old
+  // Gmail second; noOldRow drops the old row (the domain-mail row
+  // must never be clicked instead). noConfirmDelete drops the
+  // Delete button from the confirmation.
+  const rmContactEls = noOldRow ? [rmMuseRowBtn, rmAddNewBtn] : [rmMuseRowBtn, rmOldRowBtn, rmAddNewBtn];
+  const rmConfirmEls = noConfirmDelete ? [rmCancelBtn] : [rmDeleteBtn, rmCancelBtn];
+  rmCardBtn.onClick = () => show("https://accountscenter.meta.com/account_overview", AC_YOUR_ACCOUNT_AFTER_CHANGE_TEXT, [rmRowBtn]);
+  rmRowBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_DEFAULT_CONTACT_AFTER_CHANGE_TEXT, [rmEditBtn]);
+  rmEditBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_CONTACT_INFO_BOTH_TEXT, rmContactEls);
+  rmOldRowBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_OLD_MAIL_TEXT, [rmManageBtn, rmDeleteOptionBtn]);
+  rmDeleteOptionBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_DELETE_CONFIRM_TEXT, rmConfirmEls);
+  rmDeleteBtn.onClick = () => {
+    show("https://accountscenter.meta.com/account_overview/contact_points", AC_TOAST_TEXT, []);
+    // The toast shows, then the page reloads to the Meta login
+    // page by itself (live 5 Dec 2026).
+    setTimeout(() => show("https://auth.meta.com/?waterfall_id=deadbeef", AC_LOGIN_TEXT, []), 50);
+  };
+  // removeOldMail goes Home first (the tab may still sit on
+  // Contact info after Done) — a goto to the Accounts Center
+  // home loads the Home view with the muse-mail card.
+  const origGoto = acPage.goto.bind(acPage);
+  acPage.goto = async (url) => {
+    await origGoto(url);
+    if (/accountscenter\.meta\.com/i.test(String(url))) {
+      show("https://accountscenter.meta.com/", AC_HOME_AFTER_CHANGE_TEXT, [rmCardBtn]);
+    }
+  };
   museRoot.append(metaRowEl);
   musePage.setState("https://muse.ai/", SETTINGS_TEXT);
   show("https://accountscenter.meta.com/", AC_HOME_TEXT, [cardBtn]);
@@ -3383,7 +3486,7 @@ function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "r
     if (otpThrows) throw otpThrows;
     return { code: otpCode };
   };
-  return { page: musePage, context, acPage, gmail, domainMail, emailInput, codeInput, doneBtn, nextBtn, metaRowEl, otpProvider, calls };
+  return { page: musePage, context, acPage, gmail, domainMail, emailInput, codeInput, doneBtn, nextBtn, metaRowEl, otpProvider, calls, rmCardBtn, rmRowBtn, rmEditBtn, rmMuseRowBtn, rmOldRowBtn, rmDeleteOptionBtn, rmDeleteBtn, rmCancelBtn, shownTexts };
 }
 
 test("changeEmail: the full dictated flow adds the muse mail and clicks Done", async () => {
@@ -3649,6 +3752,79 @@ test("findEmailInput: one visible text input among hidden radios on the page —
   assert.ok(found, "the single visible text input was found");
   await found.fill("muse10jgzg@devlink.bond");
   assert.equal(input.value, "muse10jgzg@devlink.bond");
+});
+
+// ---------- removeOldMail: the old Gmail is deleted (5 Dec 2026 dictation) ----------
+// After the mail change, the creation Gmail is still a 2nd contact;
+// the removal deletes it and the Accounts Center session signs
+// out to the Meta login page. The script must NOT log back in.
+
+test("removeOldMail: the full dictated removal deletes the old Gmail and lands on the Meta login page", async () => {
+  const f = accountsCenterFlow();
+  // The Accounts Center tab exists after changeEmail's Done.
+  f.context.openTab(f.acPage);
+  const got = await removeOldMail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    onLog: () => {},
+    isStopped: () => false,
+    stepTimeoutMs: 500,
+    pollMs: 5,
+  });
+  assert.equal(got.removed, true, "removed: " + JSON.stringify(got));
+  assert.equal(f.rmCardBtn.clicked, 1, "the Home card was clicked once");
+  assert.equal(f.rmRowBtn.clicked, 1, "the Your-account mail row was clicked once");
+  assert.equal(f.rmEditBtn.clicked, 1, "Add or edit contact info was clicked once");
+  assert.equal(f.rmOldRowBtn.clicked, 1, "the old-mail row was clicked once");
+  assert.equal(f.rmMuseRowBtn.clicked, 0, "the domain-mail row was never clicked");
+  assert.equal(f.rmDeleteOptionBtn.clicked, 1, "Delete email address was clicked once");
+  assert.equal(f.rmDeleteBtn.clicked, 1, "Delete was clicked once");
+  assert.equal(f.rmCancelBtn.clicked, 0, "Cancel was never clicked");
+  assert.ok(f.shownTexts.includes(AC_TOAST_TEXT), "the deletion toast was shown: " + JSON.stringify(f.shownTexts));
+  assert.ok(/auth\.meta\.com/i.test(f.acPage.url()), "the tab ended on the Meta login page: " + f.acPage.url());
+  assert.ok(/log in with your meta account/i.test(f.shownTexts[f.shownTexts.length - 1]), "the login page text is showing");
+});
+
+test("removeOldMail: old-mail row missing — fails without touching the domain-mail row", async () => {
+  const f = accountsCenterFlow({ noOldRow: true });
+  f.context.openTab(f.acPage);
+  const got = await removeOldMail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    onLog: () => {},
+    isStopped: () => false,
+    stepTimeoutMs: 500,
+    pollMs: 5,
+  });
+  assert.equal(got.removed, false, "removed: " + JSON.stringify(got));
+  assert.ok(/old mail row/i.test(got.reason || ""), "reason names the missing row: " + got.reason);
+  assert.equal(f.rmMuseRowBtn.clicked, 0, "the domain-mail row was never clicked");
+  assert.equal(f.rmOldRowBtn.clicked, 0, "the old-mail row does not exist");
+  assert.equal(f.rmDeleteBtn.clicked, 0, "Delete was never reached");
+});
+
+test("removeOldMail: confirmation Delete button missing — fails without clicking Cancel", async () => {
+  const f = accountsCenterFlow({ noConfirmDelete: true });
+  f.context.openTab(f.acPage);
+  const got = await removeOldMail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    onLog: () => {},
+    isStopped: () => false,
+    stepTimeoutMs: 500,
+    pollMs: 5,
+  });
+  assert.equal(got.removed, false, "removed: " + JSON.stringify(got));
+  assert.ok(/delete/i.test(got.reason || ""), "reason names Delete: " + got.reason);
+  assert.equal(f.rmDeleteOptionBtn.clicked, 1, "Delete email address was clicked");
+  assert.equal(f.rmCancelBtn.clicked, 0, "Cancel was never clicked");
+  assert.equal(f.rmDeleteBtn.clicked, 0, "no Delete button existed to click");
 });
 
 // ---------- headed mode: the Settings hold ----------
