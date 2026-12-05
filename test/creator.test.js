@@ -3379,6 +3379,15 @@ const AC_LOGIN_TEXT = [
   "m*******g@d*****.bond",
   "Use another account",
 ].join("\n");
+// The dead page Meta shows instead of the login page after the
+// logout that follows the deletion (live 5 Dec 2026, muse11fkxo):
+// "This Page isn't available" on accountscenter.meta.com, with
+// the deletion toast still showing at the bottom.
+const AC_ERROR_PAGE_TEXT = [
+  "This Page isn't available",
+  "We're having trouble with loading this Page at the moment. You can try again later.",
+  "Try again",
+].join("\n");
 
 // A fake Accounts Center tab whose views swap as the flow is
 // clicked through, like the real route changes (the URL moves with
@@ -3391,7 +3400,7 @@ const AC_LOGIN_TEXT = [
 // "Password, security, personal details" — the live 3 Dec 23:08
 // screenshot, where the subtitle was visible while the title was
 // still loading).
-function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "role-button", emailInputShape = "email-type", noOldRow = false, noConfirmDelete = false, codeAfterNext = "done", removalEntry = "pre-change", hiddenNextFirst = false, staleCardBehindPopup = false } = {}) {
+function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "role-button", emailInputShape = "email-type", noOldRow = false, noConfirmDelete = false, codeAfterNext = "done", removalEntry = "pre-change", hiddenNextFirst = false, staleCardBehindPopup = false, afterDelete = "login" } = {}) {
   const gmail = "hanzlahorror@gmail.com";
   const domainMail = "muse9xxxx@devlink.bond";
   // Whether the mail change already happened (the removal-entry
@@ -3518,10 +3527,25 @@ function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "r
   rmOldRowBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_OLD_MAIL_TEXT, [rmManageBtn, rmDeleteOptionBtn]);
   rmDeleteOptionBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_DELETE_CONFIRM_TEXT, rmConfirmEls);
   rmDeleteBtn.onClick = () => {
+    // afterDelete: "login" (default — toast, then the Meta login
+    // page), "error-page" (toast, then the dead "This Page isn't
+    // available" page instead of the login page — live 5 Dec 2026,
+    // muse11fkxo), "error-no-toast" (the error page with NO toast
+    // at all), "no-toast" (nothing after Delete — the toast never
+    // appears and no successor page loads).
+    if (afterDelete === "error-no-toast") {
+      show("https://accountscenter.meta.com/", AC_ERROR_PAGE_TEXT, []);
+      return;
+    }
+    if (afterDelete === "no-toast") return;
     show("https://accountscenter.meta.com/account_overview/contact_points", AC_TOAST_TEXT, []);
     // The toast shows, then the page reloads to the Meta login
     // page by itself (live 5 Dec 2026).
-    setTimeout(() => show("https://auth.meta.com/?waterfall_id=deadbeef", AC_LOGIN_TEXT, []), 50);
+    if (afterDelete === "error-page") {
+      setTimeout(() => show("https://accountscenter.meta.com/", AC_ERROR_PAGE_TEXT, []), 50);
+    } else {
+      setTimeout(() => show("https://auth.meta.com/?waterfall_id=deadbeef", AC_LOGIN_TEXT, []), 50);
+    }
   };
   // removeOldMail goes Home first (the tab may still sit on
   // Contact info after Done) — a goto to the Accounts Center
@@ -3932,6 +3956,67 @@ test("removeOldMail: the full dictated removal deletes the old Gmail and lands o
   assert.ok(f.shownTexts.includes(AC_TOAST_TEXT), "the deletion toast was shown: " + JSON.stringify(f.shownTexts));
   assert.ok(/auth\.meta\.com/i.test(f.acPage.url()), "the tab ended on the Meta login page: " + f.acPage.url());
   assert.ok(/log in with your meta account/i.test(f.shownTexts[f.shownTexts.length - 1]), "the login page text is showing");
+});
+
+test("removeOldMail: toast seen then the Accounts Center error page — removal still counts", async () => {
+  // Live 5 Dec 2026 (muse11fkxo): the deletion toast showed,
+  // then Meta showed "This Page isn't available" instead of the
+  // login page — the account was logged out. The toast proves
+  // the deletion, the error page proves the logout.
+  const f = accountsCenterFlow({ removalEntry: "home", afterDelete: "error-page" });
+  f.context.openTab(f.acPage);
+  const got = await removeOldMail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    onLog: () => {},
+    isStopped: () => false,
+    stepTimeoutMs: 500,
+    pollMs: 5,
+  });
+  assert.equal(got.removed, true, "removed: " + JSON.stringify(got));
+  assert.equal(f.rmDeleteBtn.clicked, 1, "Delete was clicked once");
+  assert.ok(f.shownTexts.includes(AC_TOAST_TEXT), "the deletion toast was shown: " + JSON.stringify(f.shownTexts));
+  assert.ok(f.shownTexts.includes(AC_ERROR_PAGE_TEXT), "the error page was shown: " + JSON.stringify(f.shownTexts));
+  assert.ok(/accountscenter\.meta\.com/i.test(f.acPage.url()), "the tab stayed on Accounts Center: " + f.acPage.url());
+});
+
+test("removeOldMail: error page with NO deletion toast — not declared success", async () => {
+  // The error page alone proves nothing without the toast — the
+  // deletion may never have happened. Must fail, not succeed.
+  const f = accountsCenterFlow({ removalEntry: "home", afterDelete: "error-no-toast" });
+  f.context.openTab(f.acPage);
+  const got = await removeOldMail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    onLog: () => {},
+    isStopped: () => false,
+    stepTimeoutMs: 500,
+    pollMs: 5,
+  });
+  assert.equal(got.removed, false, "removed: " + JSON.stringify(got));
+  assert.ok(/no deletion toast/i.test(got.reason || ""), "reason names the missing toast: " + got.reason);
+  assert.equal(f.rmDeleteBtn.clicked, 1, "Delete was clicked once");
+});
+
+test("removeOldMail: no deletion toast at all — fails", async () => {
+  const f = accountsCenterFlow({ removalEntry: "home", afterDelete: "no-toast" });
+  f.context.openTab(f.acPage);
+  const got = await removeOldMail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    onLog: () => {},
+    isStopped: () => false,
+    stepTimeoutMs: 500,
+    pollMs: 5,
+  });
+  assert.equal(got.removed, false, "removed: " + JSON.stringify(got));
+  assert.ok(/no deletion toast/i.test(got.reason || ""), "reason names the missing toast: " + got.reason);
 });
 
 test("removeOldMail: old-mail row missing — fails without touching the domain-mail row", async () => {
