@@ -3542,6 +3542,15 @@ const AC_CONTACT_INFO_BOTH_TEXT = [
   "See notification preferences",
   "Add new contact info",
 ].join("\n");
+// The Contact info view after the deletion took: only the domain
+// mail remains (the probe's ground truth when no toast was seen).
+const AC_CONTACT_INFO_DOMAIN_ONLY_TEXT = [
+  "Contact info",
+  "Use this info to log in or recover your profiles and devices in this Meta Account.",
+  "muse9xxxx@devlink.bond",
+  "See notification preferences",
+  "Add new contact info",
+].join("\n");
 const AC_OLD_MAIL_TEXT = [
   "hanzlahorror@gmail.com",
   "Manage visibility",
@@ -3580,7 +3589,7 @@ const AC_ERROR_PAGE_TEXT = [
 // "Password, security, personal details" — the live 3 Dec 23:08
 // screenshot, where the subtitle was visible while the title was
 // still loading).
-function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "role-button", emailInputShape = "email-type", noOldRow = false, noConfirmDelete = false, codeAfterNext = "done", removalEntry = "pre-change", hiddenNextFirst = false, staleCardBehindPopup = false, afterDelete = "login", directEntry = false, gotoSlowMs = 0, gotoLate = false, homePopup = null } = {}) {
+function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "role-button", emailInputShape = "email-type", noOldRow = false, noConfirmDelete = false, codeAfterNext = "done", removalEntry = "pre-change", hiddenNextFirst = false, staleCardBehindPopup = false, afterDelete = "login", directEntry = false, gotoSlowMs = 0, gotoLate = false, homePopup = null, probeOldGone = false } = {}) {
   const gmail = "hanzlahorror@gmail.com";
   const domainMail = "muse9xxxx@devlink.bond";
   // Whether the mail change already happened (the removal-entry
@@ -3719,23 +3728,48 @@ function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "r
   // Delete button from the confirmation.
   const rmContactEls = noOldRow ? [rmMuseRowBtn, rmAddNewBtn] : [rmMuseRowBtn, rmOldRowBtn, rmAddNewBtn];
   const rmConfirmEls = noConfirmDelete ? [rmCancelBtn] : [rmDeleteBtn, rmCancelBtn];
+  // Whether Delete was clicked: after it, the Contact info view
+  // reflects the deletion — probeOldGone = the old row is gone
+  // (only the domain mail remains). Before the deletion both
+  // rows show.
+  let deleted = false;
   rmCardBtn.onClick = () => show("https://accountscenter.meta.com/account_overview", AC_YOUR_ACCOUNT_AFTER_CHANGE_TEXT, [rmRowBtn]);
   rmRowBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_DEFAULT_CONTACT_AFTER_CHANGE_TEXT, [rmEditBtn]);
-  rmEditBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_CONTACT_INFO_BOTH_TEXT, rmContactEls);
+  rmEditBtn.onClick = () => {
+    const gone = deleted && probeOldGone;
+    show("https://accountscenter.meta.com/account_overview/contact_points", gone ? AC_CONTACT_INFO_DOMAIN_ONLY_TEXT : AC_CONTACT_INFO_BOTH_TEXT, gone ? [rmMuseRowBtn, rmAddNewBtn] : rmContactEls);
+  };
   rmOldRowBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_OLD_MAIL_TEXT, [rmManageBtn, rmDeleteOptionBtn]);
   rmDeleteOptionBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_DELETE_CONFIRM_TEXT, rmConfirmEls);
   rmDeleteBtn.onClick = () => {
+    deleted = true;
     // afterDelete: "login" (default — toast, then the Meta login
     // page), "error-page" (toast, then the dead "This Page isn't
     // available" page instead of the login page — live 5 Dec 2026,
     // muse11fkxo), "error-no-toast" (the error page with NO toast
     // at all), "no-toast" (nothing after Delete — the toast never
-    // appears and no successor page loads).
+    // appears and no successor page loads), "home-toast" (the toast
+    // shows on the Home page and the page stays there — live 6 Dec
+    // 2026, muse17wzkh), "home-no-toast" (Home with no toast —
+    // the probe must verify in Contact info), "toast-stays" (the
+    // toast shows on contact_points and nothing ever navigates).
     if (afterDelete === "error-no-toast") {
       show("https://accountscenter.meta.com/", AC_ERROR_PAGE_TEXT, []);
       return;
     }
     if (afterDelete === "no-toast") return;
+    if (afterDelete === "home-toast") {
+      show("https://accountscenter.meta.com/", AC_HOME_AFTER_CHANGE_TEXT + "\n" + AC_TOAST_TEXT, [rmCardBtn]);
+      return;
+    }
+    if (afterDelete === "home-no-toast") {
+      show("https://accountscenter.meta.com/", AC_HOME_AFTER_CHANGE_TEXT, [rmCardBtn]);
+      return;
+    }
+    if (afterDelete === "toast-stays") {
+      show("https://accountscenter.meta.com/account_overview/contact_points", AC_TOAST_TEXT, []);
+      return;
+    }
     show("https://accountscenter.meta.com/account_overview/contact_points", AC_TOAST_TEXT, []);
     // The toast shows, then the page reloads to the Meta login
     // page by itself (live 5 Dec 2026).
@@ -4814,6 +4848,97 @@ test("removeOldMail: Home path with Your account already open — skips the card
   assert.equal(f.rmCardBtn.clicked, 0, "the Home card never clicked — Your account was already open");
   assert.equal(f.rmRowBtn.clicked, 1, "the mail row was clicked once");
   assert.ok(logs.some((m) => /already open — card skipped/.test(m)), "the skip was logged: " + JSON.stringify(logs));
+});
+
+// ---------- PR #25: Home stays after the deletion (6 Dec 2026) ----------
+// Live (muse17wzkh): the toast showed, but the page stayed on
+// Accounts Center Home instead of navigating to the login page —
+// the run failed with "Meta login page did not appear". The toast
+// already proves the deletion, so toast + Home counts at once;
+// with no toast the Home page alone proves nothing and Contact
+// info must be probed.
+
+test("removeOldMail: toast seen and the page stays on Home — removal counts at once, no probe", async () => {
+  // Live 6 Dec 2026 (muse17wzkh): "toast aya tha", page stayed
+  // on Home — the old code waited the full 30s for a login page
+  // that never came and marked created_needs_removal.
+  const f = accountsCenterFlow({ directEntry: true, removalEntry: "home", afterDelete: "home-toast" });
+  const logs = [];
+  const got = await removeOldMail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    onLog: (m) => logs.push(m),
+    isStopped: () => false,
+    stepTimeoutMs: 500,
+    pollMs: 5,
+  });
+  assert.equal(got.removed, true, "removed: " + JSON.stringify(got));
+  assert.equal(f.rmDeleteBtn.clicked, 1, "Delete was clicked once");
+  assert.equal(f.rmEditBtn.clicked, 1, "Add or edit contact info was clicked once (R3 only — no probe ran)");
+  assert.equal(f.rmCardBtn.clicked, 0, "the Home card never clicked — direct entry, and no probe ran");
+  assert.ok(f.shownTexts.some((t) => /email address deleted/i.test(t) && /^home$/im.test(t)), "a view showed the toast on Home: " + JSON.stringify(f.shownTexts));
+  assert.ok(logs.some((m) => /Home is showing after the deletion \(toast seen\)/.test(m)), "the Home-toast success was logged: " + JSON.stringify(logs));
+});
+
+test("removeOldMail: no toast but Home stays — Contact info probe finds the old mail gone, removal counts", async () => {
+  const f = accountsCenterFlow({ directEntry: true, removalEntry: "home", afterDelete: "home-no-toast", probeOldGone: true });
+  const logs = [];
+  const got = await removeOldMail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    onLog: (m) => logs.push(m),
+    isStopped: () => false,
+    stepTimeoutMs: 500,
+    pollMs: 5,
+  });
+  assert.equal(got.removed, true, "removed: " + JSON.stringify(got));
+  assert.equal(f.rmCardBtn.clicked, 1, "the probe clicked the Home card once");
+  assert.equal(f.rmRowBtn.clicked, 1, "the probe clicked the mail row once");
+  assert.equal(f.rmEditBtn.clicked, 2, "Add or edit contact info was clicked twice (R3 + probe)");
+  assert.ok(f.shownTexts.includes(AC_CONTACT_INFO_DOMAIN_ONLY_TEXT), "the probe opened Contact info with only the domain mail: " + JSON.stringify(f.shownTexts));
+  assert.ok(logs.some((m) => /Contact info confirms the old mail is gone/.test(m)), "the probe success was logged: " + JSON.stringify(logs));
+});
+
+test("removeOldMail: no toast and Home stays — Contact info probe finds the old mail still listed, removal fails", async () => {
+  const f = accountsCenterFlow({ directEntry: true, removalEntry: "home", afterDelete: "home-no-toast" });
+  const got = await removeOldMail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    onLog: () => {},
+    isStopped: () => false,
+    stepTimeoutMs: 500,
+    pollMs: 5,
+  });
+  assert.equal(got.removed, false, "removed: " + JSON.stringify(got));
+  assert.ok(/still listed/i.test(got.reason || ""), "reason names the still-listed old mail: " + got.reason);
+  assert.equal(f.rmEditBtn.clicked, 2, "the probe opened Contact info (R3 + probe)");
+});
+
+test("removeOldMail: toast seen and the page stays on contact_points — removal counts at the deadline", async () => {
+  // The toast proves the deletion even when nothing navigates
+  // at all — the run must not burn the account as
+  // created_needs_removal for a missing login page.
+  const f = accountsCenterFlow({ directEntry: true, removalEntry: "home", afterDelete: "toast-stays" });
+  const logs = [];
+  const got = await removeOldMail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    onLog: (m) => logs.push(m),
+    isStopped: () => false,
+    stepTimeoutMs: 500,
+    pollMs: 5,
+  });
+  assert.equal(got.removed, true, "removed: " + JSON.stringify(got));
+  assert.equal(f.rmEditBtn.clicked, 1, "Add or edit contact info was clicked once (R3 only — no probe ran)");
+  assert.ok(logs.some((m) => /stayed put after the deletion \(toast seen\)/.test(m)), "the stayed-put success was logged: " + JSON.stringify(logs));
 });
 
 // ---------- PR #18 retry path: already-logged-in accounts ----------
