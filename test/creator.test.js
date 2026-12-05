@@ -3400,7 +3400,7 @@ const AC_ERROR_PAGE_TEXT = [
 // "Password, security, personal details" — the live 3 Dec 23:08
 // screenshot, where the subtitle was visible while the title was
 // still loading).
-function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "role-button", emailInputShape = "email-type", noOldRow = false, noConfirmDelete = false, codeAfterNext = "done", removalEntry = "pre-change", hiddenNextFirst = false, staleCardBehindPopup = false, afterDelete = "login" } = {}) {
+function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "role-button", emailInputShape = "email-type", noOldRow = false, noConfirmDelete = false, codeAfterNext = "done", removalEntry = "pre-change", hiddenNextFirst = false, staleCardBehindPopup = false, afterDelete = "login", directEntry = false } = {}) {
   const gmail = "hanzlahorror@gmail.com";
   const domainMail = "muse9xxxx@devlink.bond";
   // Whether the mail change already happened (the removal-entry
@@ -3413,6 +3413,17 @@ function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "r
   const acRoot = new FakeEl({ tag: "div" });
   const acPage = new FakePage(acRoot, { url: "https://accountscenter.meta.com/" });
   const context = fakeContext([musePage]);
+  // directEntry (PR #22): the Accounts Center tab is opened
+  // directly at contact_points instead of via Settings. true =
+  // the direct tab loads the Default contact info view; "fail" =
+  // contact_points never shows it (direct fails, Home fallback
+  // runs); "fail-home" = Home fails too (Settings fallback runs).
+  if (directEntry) {
+    context.newPage = async () => {
+      context.openTab(acPage);
+      return acPage;
+    };
+  }
   // emailInputShape: "email-type" (default — the input the 3 Dec
   // fake used) or "bare-dialog" (the LIVE 5 Dec 2026 Meta shape: a
   // bare type=text input with no email attributes at all, inside a
@@ -3501,7 +3512,14 @@ function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "r
   editBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_CONTACT_INFO_TEXT, [addNewBtn]);
   rowBtn.onClick = () => show("https://accountscenter.meta.com/account_overview/contact_points", AC_DEFAULT_CONTACT_TEXT, [editBtn]);
   cardBtn.onClick = () => show("https://accountscenter.meta.com/account_overview", AC_YOUR_ACCOUNT_TEXT, staleCardBehindPopup ? [staleCardBtn, rowBtn] : [rowBtn]);
-  metaRowEl.onClick = () => context.openTab(acPage);
+  metaRowEl.onClick = () => {
+    context.openTab(acPage);
+    // Opening Accounts Center from Settings loads Home (a fresh
+    // tab) — reset the view, so a fallback that reaches Settings
+    // after failed direct/Home gotos still lands on Home.
+    if (mailChanged) show("https://accountscenter.meta.com/", AC_HOME_AFTER_CHANGE_TEXT, [rmCardBtn]);
+    else show("https://accountscenter.meta.com/", AC_HOME_TEXT, [cardBtn]);
+  };
   // Removal views (5 Dec 2026 dictation): the same popups, but
   // now the muse mail is the default and the old Gmail is the
   // 2nd contact row.
@@ -3556,7 +3574,20 @@ function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "r
   acPage.goto = async (url) => {
     await origGoto(url);
     if (/accountscenter\.meta\.com/i.test(String(url))) {
-      if (mailChanged) show("https://accountscenter.meta.com/", AC_HOME_AFTER_CHANGE_TEXT, [rmCardBtn]);
+      if (/contact_points/i.test(String(url))) {
+        // The direct entry (PR #22): the tab lands on Default
+        // contact info. The fail modes never show it (direct
+        // fails, then Home, then Settings).
+        if (directEntry === "fail" || directEntry === "fail-home") {
+          show(String(url), "", []);
+        } else if (mailChanged) {
+          show("https://accountscenter.meta.com/account_overview/contact_points", AC_DEFAULT_CONTACT_AFTER_CHANGE_TEXT, [rmEditBtn]);
+        } else {
+          show("https://accountscenter.meta.com/account_overview/contact_points", AC_DEFAULT_CONTACT_TEXT, [editBtn]);
+        }
+      } else if (directEntry === "fail-home") {
+        show(String(url), "", []);
+      } else if (mailChanged) show("https://accountscenter.meta.com/", AC_HOME_AFTER_CHANGE_TEXT, [rmCardBtn]);
       else show("https://accountscenter.meta.com/", AC_HOME_TEXT, [cardBtn]);
     }
   };
@@ -3590,7 +3621,7 @@ function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "r
     if (otpThrows) throw otpThrows;
     return { code: otpCode };
   };
-  return { page: musePage, context, acPage, gmail, domainMail, emailInput, codeInput, doneBtn, nextBtn, codeNextBtn, hiddenNextBtn, staleCardBtn, rowBtn, metaRowEl, otpProvider, calls, rmCardBtn, rmRowBtn, rmEditBtn, rmMuseRowBtn, rmOldRowBtn, rmDeleteOptionBtn, rmDeleteBtn, rmCancelBtn, shownTexts };
+  return { page: musePage, context, acPage, gmail, domainMail, emailInput, codeInput, doneBtn, nextBtn, codeNextBtn, hiddenNextBtn, staleCardBtn, rowBtn, cardBtn, metaRowEl, otpProvider, calls, rmCardBtn, rmRowBtn, rmEditBtn, rmMuseRowBtn, rmOldRowBtn, rmDeleteOptionBtn, rmDeleteBtn, rmCancelBtn, shownTexts };
 }
 
 test("changeEmail: the full dictated flow adds the muse mail and clicks Done", async () => {
@@ -4288,14 +4319,110 @@ test("removeOldMail: the domain-mail card lands only after the verification relo
   assert.ok(/auth\.meta\.com/i.test(f.acPage.url()), "the tab ended on the Meta login page: " + f.acPage.url());
 });
 
+// ---------- PR #22 direct entry: contact_points first ----------
+// Hanzla, 5 Dec 2026: after the muse.ai chat window opens, open
+// accountscenter.meta.com/account_overview/contact_points DIRECTLY
+// in a new tab — the Default contact info view, with "Add or edit
+// contact info" right there. The Ctrl+, Settings step, the Meta
+// Account click, and the profile card + mail row clicks are all
+// skipped. Fallbacks: Home (card + row still run), then Settings.
+
+test("changeEmail: direct contact_points entry — change completes, no Settings open, no Meta Account click", async () => {
+  const f = accountsCenterFlow({ directEntry: true, codeAfterNext: "reload" });
+  const logs = [];
+  const got = await changeEmail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    otpProvider: f.otpProvider,
+    onLog: (m) => logs.push(m),
+    isStopped: () => false,
+    newTabTimeoutMs: 1000,
+    stepTimeoutMs: 500,
+    pollMs: 5,
+  });
+  assert.equal(got.changed, true, "changed: " + JSON.stringify(got));
+  assert.equal(f.metaRowEl.clicked, 0, "Meta Account never clicked — the direct entry skips Settings");
+  assert.equal(f.cardBtn.clicked, 0, "the profile card never clicked");
+  assert.equal(f.rowBtn.clicked, 0, "the mail row never clicked");
+  assert.equal(f.emailInput.value, f.domainMail, "the target mail was entered");
+  assert.equal(f.codeNextBtn.clicked, 1, "the code popup's Next was clicked");
+  assert.ok(logs.some((m) => /opened directly \(contact_points\)/.test(m)), "the direct entry was logged: " + JSON.stringify(logs));
+});
+
+test("removeOldMail: direct contact_points entry — removal completes, zero card clicks", async () => {
+  const f = accountsCenterFlow({ directEntry: true, removalEntry: "home" });
+  const got = await removeOldMail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    onLog: () => {},
+    isStopped: () => false,
+    stepTimeoutMs: 500,
+    pollMs: 5,
+  });
+  assert.equal(got.removed, true, "removed: " + JSON.stringify(got));
+  assert.equal(f.rmCardBtn.clicked, 0, "the Home card never clicked — the direct entry skips it");
+  assert.equal(f.rmRowBtn.clicked, 0, "the mail row never clicked");
+  assert.equal(f.rmOldRowBtn.clicked, 1, "the old-mail row was clicked once");
+  assert.equal(f.rmDeleteBtn.clicked, 1, "Delete was clicked once");
+  assert.ok(/auth\.meta\.com/i.test(f.acPage.url()), "the tab ended on the Meta login page: " + f.acPage.url());
+});
+
+test("changeEmail: contact_points does not load usable — falls back to Home and still completes", async () => {
+  const f = accountsCenterFlow({ directEntry: "fail", codeAfterNext: "reload" });
+  const logs = [];
+  const got = await changeEmail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    otpProvider: f.otpProvider,
+    onLog: (m) => logs.push(m),
+    isStopped: () => false,
+    newTabTimeoutMs: 1000,
+    stepTimeoutMs: 500,
+    pollMs: 5,
+  });
+  assert.equal(got.changed, true, "changed: " + JSON.stringify(got));
+  assert.equal(f.metaRowEl.clicked, 0, "Settings never used — the Home fallback sufficed");
+  assert.equal(f.cardBtn.clicked, 1, "the Home card was clicked (Home fallback)");
+  assert.equal(f.rowBtn.clicked, 1, "the mail row was clicked (Home fallback)");
+  assert.ok(logs.some((m) => /trying Home/.test(m)), "the Home fallback was logged: " + JSON.stringify(logs));
+});
+
+test("changeEmail: Home fails too — falls back to the Settings route and still completes", async () => {
+  const f = accountsCenterFlow({ directEntry: "fail-home", codeAfterNext: "reload" });
+  const logs = [];
+  const got = await changeEmail({
+    page: f.page,
+    context: f.context,
+    gmail: f.gmail,
+    domainMail: f.domainMail,
+    otpProvider: f.otpProvider,
+    onLog: (m) => logs.push(m),
+    isStopped: () => false,
+    newTabTimeoutMs: 1000,
+    stepTimeoutMs: 500,
+    metaTimeoutMs: 500,
+    pollMs: 5,
+  });
+  assert.equal(got.changed, true, "changed: " + JSON.stringify(got));
+  assert.equal(f.metaRowEl.clicked, 1, "Meta Account clicked once (Settings fallback)");
+  assert.equal(f.cardBtn.clicked, 1, "the Home card was clicked after Settings");
+  assert.ok(logs.some((m) => /falling back to Settings/.test(m)), "the Settings fallback was logged: " + JSON.stringify(logs));
+});
+
 // ---------- PR #18 retry path: already-logged-in accounts ----------
 // A createAccount run that lands already-logged-in, with the
 // Accounts Center fixture attached — the retry path's setup: the
 // chat is loaded, Settings opens the panel (the Meta Account row
 // is already in the DOM from the fixture), and the AC tab opens on
 // the given entry state.
-function retryAccountFlow({ removalEntry = "pre-change" } = {}) {
-  const f = accountsCenterFlow({ removalEntry });
+function retryAccountFlow({ removalEntry = "pre-change", directEntry = false } = {}) {
+  const f = accountsCenterFlow({ removalEntry, directEntry });
   f.page.setState("https://muse.ai/", CHAT_TEXT);
   const settingsBtn = f.page._root.append(new FakeEl({ tag: "button", text: "Settings" }));
   settingsBtn.onClick = () => {
@@ -4307,9 +4434,22 @@ function retryAccountFlow({ removalEntry = "pre-change" } = {}) {
   };
   // createAccount launches its own browser/context — point the
   // context at the fixture's, so the Accounts Center tab the Meta
-  // Account row opens is the fixture's tab.
+  // Account row opens is the fixture's tab. The FIRST newPage is
+  // createAccount's own muse.ai tab; later newPage calls are the
+  // direct-entry Accounts Center tabs (PR #22). Without a
+  // direct-entry newPage every call is the muse page itself.
   const browser = new FakeBrowser(f.page);
-  browser.newContext = async () => ({ ...f.context, newPage: async () => f.page });
+  browser.newContext = async () => {
+    let calls = 0;
+    return {
+      ...f.context,
+      newPage: async () => {
+        calls++;
+        if (directEntry && calls > 1) return f.context.newPage();
+        return f.page;
+      },
+    };
+  };
   return { ...f, browser, settingsBtn };
 }
 
@@ -4400,6 +4540,39 @@ test("createAccount: already-logged-in retry, 1 mail, the add fails — status c
     assert.equal(f.rmCardBtn.clicked, 0, "the removal never ran — its Home card was never clicked");
     assert.equal(f.rmOldRowBtn.clicked, 0, "the old-mail row was never clicked");
     assert.equal(f.rmDeleteBtn.clicked, 0, "Delete was never clicked");
+  } finally {
+    restore();
+  }
+});
+
+test("createAccount: already-logged-in retry via direct contact_points — probe skips card+row, removal runs, row status created", async () => {
+  // PR #22: the retry reaches Accounts Center directly at
+  // contact_points — the probe starts at "Add or edit contact
+  // info", so the Home card + mail row are never clicked and
+  // Settings is never opened. The 2-mail branch removes the old
+  // Gmail only — the row becomes "created".
+  const f = retryAccountFlow({ removalEntry: "home", directEntry: true });
+  const logs = [];
+  let otpCalls = 0;
+  const provider = async () => {
+    otpCalls++;
+    throw new Error("OTP must not be fetched — the add is skipped when the mail is already a contact");
+  };
+  const restore = stubPlaywright(f.page, f.browser);
+  try {
+    const row = await createAccount({ ...SIGNUP_OPTS, stepTimeoutMs: 500, metaTimeoutMs: 500, onLog: (m) => logs.push(m), otpProvider: provider });
+    assert.equal(row.status, "created", "row: " + JSON.stringify(row));
+    assert.equal(row.gmail, "muse9xxxx@devlink.bond", "the row is on the domain mail");
+    assert.equal(row.createdAt, null, "no createdAt — no new account was created");
+    assert.equal(row.error, "");
+    assert.equal(otpCalls, 0, "no OTP fetched — the add was skipped");
+    assert.ok(logs.some((m) => /already a contact — skipping the add/.test(m)), "the probe's 2-mail branch was logged");
+    assert.equal(f.metaRowEl.clicked, 0, "Meta Account never clicked — direct entry");
+    assert.equal(f.rmCardBtn.clicked, 0, "the Home card never clicked");
+    assert.equal(f.rmRowBtn.clicked, 0, "the mail row never clicked");
+    assert.equal(f.rmOldRowBtn.clicked, 1, "the old-mail row was clicked once");
+    assert.equal(f.rmDeleteBtn.clicked, 1, "Delete was clicked once");
+    assert.ok(/auth\.meta\.com/i.test(f.acPage.url()), "the tab ended on the Meta login page: " + f.acPage.url());
   } finally {
     restore();
   }

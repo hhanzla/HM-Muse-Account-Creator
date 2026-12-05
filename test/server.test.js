@@ -224,7 +224,7 @@ test("the Gmail connect accepts the creation Gmail and the OTP inbox", async () 
 test("the form has a headed checkbox, off by default, sent with the batch", () => {
   const html = fs.readFileSync(path.join(__dirname, "..", "public", "index.html"), "utf8");
   assert.match(html, /<input type="checkbox" id="headed">/);
-  assert.ok(html.includes("Browser window dikhao"));
+  assert.ok(html.includes("Show browser window"));
   assert.ok(!/id="headed"[^>]*checked/.test(html), "unchecked by default");
   assert.ok(html.includes('headed: $("headed").checked'));
 });
