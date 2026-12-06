@@ -2,40 +2,114 @@
 
 Creates Muse accounts automatically on a Windows laptop, one per
 mail in `email.txt`. Each account is created with **one plain Gmail**
-(the creation Gmail, `CREATOR_GMAIL` in `.env`) — the same Gmail for
-every account — then its mail is changed to the account's own domain
-mail and the creation Gmail is removed from the account, all
-automatically. Results land in `data/results.json` for import
-elsewhere.
+(the creation Gmail) — the same Gmail for every account — then its
+mail is changed to the account's own domain mail and the creation
+Gmail is removed from the account, all automatically. Results land
+in `data/results.json` for import elsewhere.
+
+**What it is NOT:** it is not a bot, it does not redeem invite
+codes or tokens, and it does not write to any other app's database.
+Creation only.
+
+---
+
+## Quick start (plain user — follow in order)
+
+You need a Windows laptop, a Surfshark account, two Gmails and a
+Google Cloud project (steps 3–5 below explain each one — nothing is
+assumed).
+
+1. **Install Node.js 20+** from https://nodejs.org, and **OpenVPN
+   for Windows**. Run your terminal as **Administrator** (OpenVPN
+   needs it).
+2. **Download this repo** (or `git clone` it) and open a terminal
+   in its folder:
+   ```bat
+   npm install
+   npx playwright install chromium
+   ```
+3. **Download your Surfshark `.ovpn` files** — log in to your
+   Surfshark account, download the manual OpenVPN configs, and
+   drop **ALL** of them into `config\ovpn\` (every server file for
+   every country, not a small subset — the US alone has dozens of
+   cities).
+4. **Set up Google Cloud** (full steps in
+   [Google Cloud setup](#google-cloud-setup) below): create your
+   own project, enable the Gmail API, set the OAuth consent screen
+   to External / Testing, add both your Gmails as test users, and
+   create a Desktop-app OAuth client.
+5. **Create `.env`** — copy the template and fill in your own
+   values:
+   ```bat
+   copy .env.example .env
+   ```
+   Fill in `CREATOR_GMAIL` (the Gmail every account signs up
+   with), `FORWARD_GMAIL` (the Gmail your domain mails forward
+   to), `SURFSHARK_USER` / `SURFSHARK_PASS`, and
+   `GOOGLE_OAUTH_CLIENT_ID` / `GOOGLE_OAUTH_CLIENT_SECRET` from
+   step 4. Every value in `.env.example` is a placeholder —
+   replace it with your own. Never share your `.env`.
+6. **Put your mails in `email.txt`** — one domain mail per line,
+   in this folder. (Blank lines are skipped, duplicates are
+   dropped. The file is gitignored and never committed.)
+7. **Run it** (as Administrator):
+   ```bat
+   npm start
+   ```
+   Open http://127.0.0.1:8787 in the browser, connect both
+   Gmails once (see [Connecting Gmail](#connecting-gmail)), pick
+   the VPN countries, and press **Start**.
+
+That is the whole flow. The sections below explain each part in
+detail.
+
+---
+
+## Features
+
+- Automatic signup with one plain creation Gmail, OTP auto-read
+  from Gmail (or typed by hand).
+- Automatic waitlist bypass with Surfshark OpenVPN, city-level
+  rotation across 7 countries.
+- Automatic email change to the account's own domain mail via
+  Meta Accounts Center.
+- Automatic removal of the creation Gmail from the finished
+  account.
+- Local webpage to control it all: Start / Stop, live log, manual
+  OTP box, results table.
+- Idempotent re-runs: finished accounts are skipped, unfinished
+  ones are retried from their actual state.
+- 254 unit tests, browser parts mocked — no network needed to run
+  them.
 
 ## What it does, per account
 
 1. **Sign up with the creation Gmail** — VPN OFF, open muse.ai,
-   wait for the page to load (the script only touches the form once
-   Continue is visible AND enabled), enter the creation Gmail
-   (`CREATOR_GMAIL`) and Continue. The signup OTP is fetched
-   automatically from the creation Gmail's own inbox via the Gmail
-   API (OAuth, connected once on the webpage) — or typed by hand in
-   the webpage's OTP box when no Gmail is connected. Signup with a
-   dot- or plus-trick variant of the creation Gmail does **not**
-   work: every account signs up with the plain Gmail. A profile
-   form can ask for first name, last name and date of birth —
-   filled with a random 18+ identity (the accounts are handed on,
-   no real identity is used; the step is conditional — if the page
-   goes straight to the waitlist, no profile form is waited for).
-   An account that already exists shows "Continue with your Meta
-   Account" instead of the profile form — the script clicks
-   Continue and that mail is done. The activation view ("What would
-   you like to call me?") is completed too.
+   wait for the page to load (the script only touches the form
+   once Continue is visible AND enabled), enter the creation
+   Gmail (`CREATOR_GMAIL`) and Continue. The signup OTP is
+   fetched automatically from the creation Gmail's own inbox via
+   the Gmail API (OAuth, connected once on the webpage) — or typed
+   by hand in the webpage's OTP box when no Gmail is connected.
+   Signup with a dot- or plus-trick variant of the creation Gmail
+   does **not** work: every account signs up with the plain Gmail.
+   A profile form can ask for first name, last name and date of
+   birth — filled with a random 18+ identity (the accounts are
+   handed on, no real identity is used; the step is conditional —
+   if the page goes straight to the waitlist, no profile form is
+   waited for). An account that already exists shows "Continue
+   with your Meta Account" instead of the profile form — the
+   script clicks Continue and that mail is done. The activation
+   view ("What would you like to call me?") is completed too.
 2. **Beat the waitlist with Surfshark** — VPN ON, to a server in
    one of the countries where Muse is available (US first, then
    Canada, Japan, Singapore, Mexico, Australia, UK — see
-   "VPN rotation" below) → reload → the waitlist disappears. A
-   disclosure screen can appear after the reload — the script
-   clicks its Continue button. If a verification screen is asked
-   for, the script trims the URL (removes the verification part,
-   keeps up to `access`) and reloads; if that fails it switches to
-   the next server.
+   [VPN rotation](#vpn-rotation) below) → reload → the waitlist
+   disappears. A disclosure screen can appear after the reload —
+   the script clicks its Continue button. If a verification screen
+   is asked for, the script trims the URL (removes the
+   verification part, keeps up to `access`) and reloads; if that
+   fails it switches to the next server.
 3. **Change the mail to the account's own domain mail** — the
    script opens Meta Accounts Center directly at the contact-info
    page, adds the next domain mail from `email.txt`, and confirms
@@ -57,91 +131,90 @@ now", the script clicks OK, closes, marks that account **failed**
 in the results (with the reason), and moves on to the next
 account — the batch never stops on that popup.
 
-A small local webpage (`http://127.0.0.1:8787`) controls it:
-Start / Stop, live log, manual OTP box, results table.
-
-## What it does NOT do
-
-- **Creation only.** No bot, no redemptions, no token operations.
-- It never writes to any other app's database. Results go only to
-  `data/results.json` (the domain mail, `createdAt`, status, plus
-  the creation Gmail used as `signupGmail`).
-- `createdAt` is the moment the signup OTP is accepted — the 48h
-  claim timer runs from there.
-- **Re-runs are idempotent:** mails that already have a `created`
-  row in `data/results.json` are skipped. Rows marked
-  `created_needs_email_change` or `created_needs_removal` are
-  retried — the script probes the account's actual contact state
-  first (one mail → add the domain mail; two mails → remove the
-  old one) instead of blindly re-adding.
-
 ## Requirements
 
-- **Windows** laptop (the script runs OpenVPN and Playwright
-  there). Run the terminal as **Administrator** — OpenVPN needs
-  it.
-- **Node.js 20+** (`node --version` to check).
-- **OpenVPN for Windows** installed. If `openvpn` is not on your
-  PATH, set `OPENVPN_BIN` in `.env` (e.g.
-  `C:\Program Files\OpenVPN\bin\openvpn.exe`).
-- **Surfshark `.ovpn` files** — download the manual OpenVPN
-  configs from your Surfshark account and drop **ALL** of them
-  into `config/ovpn/` — every server file for every country, not a
-  small subset (the US alone has dozens of cities). The script
-  rotates across cities, tries several servers per city when the
-  tunnel fails, and remembers which cities failed for the whole
-  run — so a big set is handled gracefully.
-- **Two Gmails:**
-  - **Creation Gmail** (`CREATOR_GMAIL` in `.env`,
-    e.g. `your-creation@gmail.com`) — every account signs up
-    with this SAME plain Gmail; its signup OTPs land in its own
-    inbox. Connect it once on the webpage (OAuth).
-  - **OTP inbox** (`FORWARD_GMAIL` in `.env`,
-    e.g. `your-otp-inbox@gmail.com`) — the domain mails forward
-    their mail here, so the email-change confirmation OTP lands
-    in this inbox. Connect it once on the webpage (OAuth).
-- **A Google OAuth client for this script** — type **Desktop
-  app**, made fresh for this script in Google Cloud (do NOT reuse
-  another project's client). Put the client ID + secret in `.env`
-  (`GOOGLE_OAUTH_CLIENT_ID` / `GOOGLE_OAUTH_CLIENT_SECRET`) and
-  enable the **Gmail API** in that same GCP project. Without it,
-  OTPs must be typed by hand on the webpage (that works too — the
-  manual box appears automatically).
-- **`email.txt`** — one domain mail per line, in this folder (your
-  local file; gitignored, never committed).
+| Need | Details |
+| --- | --- |
+| Windows laptop | OpenVPN + Playwright run here. Terminal as **Administrator** (OpenVPN needs it). |
+| Node.js 20+ | Check with `node --version`. |
+| OpenVPN for Windows | Installed. If `openvpn` is not on your PATH, set `OPENVPN_BIN` in `.env` (e.g. `C:\Program Files\OpenVPN\bin\openvpn.exe`). |
+| Surfshark account | Manual OpenVPN configs (`.ovpn` files) — ALL of them, in `config\ovpn\`. |
+| Two Gmails | **Creation Gmail** (`CREATOR_GMAIL`, e.g. `your-creation@gmail.com`) — every account signs up with this SAME plain Gmail. **OTP inbox** (`FORWARD_GMAIL`, e.g. `your-otp-inbox@gmail.com`) — the domain mails forward their mail here. |
+| Google Cloud project | Your own project with the Gmail API + a Desktop-app OAuth client (see below). |
+| `email.txt` | One domain mail per line, in this folder (gitignored, never committed). |
 
-## Setup (on the laptop)
+## Google Cloud setup
 
-```bat
-:: 1. Node.js 20+ (https://nodejs.org), then in this folder:
-npm install
+The script reads signup and email-change OTPs straight from Gmail,
+so it needs a Google Cloud project of your own with Gmail access.
+Do this once — it takes about ten minutes.
 
-:: 2. Playwright's browser (downloads Chromium once):
-npx playwright install chromium
+1. **Create a project.** Go to https://console.cloud.google.com,
+   create a new project (any name you like). This project is yours
+   only — do not reuse another app's project.
+2. **Enable the Gmail API.** In the same project, go to **APIs &
+   Services > Library**, search for **Gmail API** and enable it.
+3. **Set up the OAuth consent screen.** Go to **Google Auth
+   Platform** (or **APIs & Services > OAuth consent screen**):
+   - **User type: External.**
+   - **Publishing status: Testing.** In Testing, only the test
+     users you add below can sign in — that is what you want.
+4. **Add test users.** On the same screen, under **Audience**,
+   add **both** Gmails as test users:
+   - your creation Gmail (`CREATOR_GMAIL`),
+   - your OTP-inbox Gmail (`FORWARD_GMAIL`).
+   
+   If either one is missing from this list, its sign-in fails.
+5. **Create the OAuth client.** Go to **Clients** (or **APIs &
+   Services > Credentials**) → **Create Credentials > OAuth
+   client ID** → application type **Desktop app**. Copy the
+   **Client ID** and **Client secret** into `.env` as
+   `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET`.
+6. **Redirect URI — nothing to register.** The app uses
+   `http://127.0.0.1:8787/api/auth/gmail/callback` (this exact
+   value is in `.env.example` as `GOOGLE_REDIRECT_URI` and is
+   what the code uses). You do **not** need to add it in the
+   Cloud console: Desktop-app clients accept loopback
+   (`127.0.0.1`) redirect URIs without registering them. Keep
+   the default unless you run the webpage on a different host or
+   port.
+7. **Connect each Gmail once on the webpage** (see
+   [Connecting Gmail](#connecting-gmail)). The tokens are saved
+   in `config/` on the laptop only, with file mode `0600`.
 
-:: 3. Config — copy the template and fill it in:
-copy .env.example .env
-::    Fill CREATOR_GMAIL, FORWARD_GMAIL, SURFSHARK_USER, SURFSHARK_PASS,
-::    GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET.
+What the app asks Google for: read-only Gmail access
+(`https://www.googleapis.com/auth/gmail.readonly`) — it only
+reads OTP codes, never sends mail or changes anything. The consent
+screen asks for offline access so the token can be refreshed
+without signing in again.
 
-:: 4. Drop ALL your Surfshark .ovpn files into config\ovpn\
-::    (every server for every country — see "VPN rotation" below)
+## Connecting Gmail
 
-:: 5. Put your mails in email.txt (one per line, in this folder).
+On the webpage there are two connect buttons:
 
-:: 6. Run it (as Administrator, so OpenVPN can start):
-npm start
-::    Open http://127.0.0.1:8787 in the browser.
-```
+- **Connect Creation Gmail** — starts OAuth for the creation
+  Gmail (signup OTPs land in its own inbox). Token saved as
+  `config/gmail-creator-token.json`.
+- **Connect OTP Inbox** — starts OAuth for the OTP inbox
+  (email-change OTPs land there). Token saved as
+  `config/gmail-otp-token.json`.
+
+Each opens Google's consent screen once. Sign in with the matching
+Gmail — it must be listed as a test user (step 4 above), or Google
+refuses the sign-in. After the consent, Google redirects back to
+the webpage and the token is saved on the laptop only.
+
+Without a connection, the page asks you to type each OTP by hand
+instead (a box appears with a countdown) — that works too.
 
 ## How the webpage works
 
-- **Gmail connects** — two buttons: connect the creation Gmail
-  (`CREATOR_GMAIL`, signup OTPs) and the OTP inbox
-  (`FORWARD_GMAIL`, email-change OTPs). Each opens Google's
+Open http://127.0.0.1:8787 after `npm start`. The page binds to
+127.0.0.1 only and has no login — only this laptop can reach it.
+
+- **Gmail connects** — the two buttons above. Each opens Google's
   consent screen once; the tokens are saved in `config/` on this
-  laptop only. Without a connection, the page asks you to type
-  each OTP by hand instead (a box appears with a countdown).
+  laptop only.
 - **Mails** — the page shows the `email.txt` status: how many
   mails, how many already created, how many to go.
 - **Creation Gmail / OTP inbox** — the page shows the creation
@@ -199,8 +272,20 @@ One row per mail:
 }
 ```
 
-Statuses: `created` · `created_needs_email_change` ·
-`created_needs_removal` · `failed` · `stopped`.
+| Status | Meaning |
+| --- | --- |
+| `created` | Done — mail changed, creation Gmail removed. Skipped on re-runs. |
+| `created_needs_email_change` | Account exists but the mail change did not finish. Retried on re-run. |
+| `created_needs_removal` | Mail changed but the creation Gmail is still on the account. Retried on re-run. |
+| `failed` | Could not be created (e.g. "can't create" popup, robot check). Retried on re-run. |
+| `stopped` | The run was stopped mid-account. |
+
+`createdAt` is the moment the signup OTP is accepted — the 48h
+claim timer runs from there. Re-runs are idempotent: only `created`
+rows are skipped; `created_needs_*` rows are retried, and the
+script probes the account's actual contact state first (one mail
+→ add the domain mail; two mails → remove the old one) instead of
+blindly re-adding.
 
 ## VPN rotation (large sets)
 
@@ -265,18 +350,49 @@ file-level:
   creation is not supported: multiple OpenVPN tunnels do not run
   cleanly on one laptop, and simultaneous signups are riskier.
 
-## Legacy files (unused — do not build on them)
+## For developers
 
-- `gmail-variants.txt` + `lib/gmailvariants.js` — dot/plus variants
-  of the creation Gmail. Signup with a variant does not work, so
-  the run never reads these files. They stay in the repo,
-  untouched, in case they are ever needed again.
-- `EMAIL-CHANGE-STEPS.md` — the working notes the email-change
-  and removal steps were built from (dictated steps + live-run
-  observations). Useful background for contributors; not a
-  user guide.
+### Architecture
 
-## Tests
+The run is a small pipeline: the webpage (`server.js`) owns the
+batch, the runner owns the mail list, the engine owns the browser.
+
+```
+email.txt ──> runner (batch, gaps, skip logic)
+                 └─> creator (Playwright: signup → waitlist → mail change → removal)
+                        ├─> vpn (OpenVPN: connect, rotate cities)
+                        ├─> gmail / otp (Gmail API: fetch OTP codes)
+                        └─> results (data/results.json)
+```
+
+### Where the code lives
+
+| File | What it does |
+| --- | --- |
+| `server.js` | Local webpage (127.0.0.1:8787): Start/Stop, live log, OTP box, Gmail OAuth routes (`/api/auth/gmail`, `/api/auth/gmail/callback`). |
+| `env.js` | Minimal zero-dependency `.env` loader (real environment variables always win). |
+| `lib/creator.js` | The Playwright engine: signup form, waitlist bypass, disclosure/verification handling, email change, Gmail removal, "can't create" popup. |
+| `lib/runner.js` | The batch runner: reads `email.txt`, skips `created` rows, applies the inter-account gap, drives the engine per mail. |
+| `lib/vpn.js` | OpenVPN: city-level rotation, up to 3 server files per city, failed cities remembered for the run, `--disable-dco`. |
+| `lib/gmail.js` | Gmail API: OAuth consent URL, code exchange, token storage (`config/gmail-<which>-token.json`, mode `0600`), read-only scope. |
+| `lib/otp.js` | OTP fetch + selection: newest code only, Muse-only filter. |
+| `lib/results.js` | `data/results.json`: one row per mail, atomic writes, merge by mail. |
+| `lib/emaillist.js` | `email.txt` reader: blank lines skipped, duplicates dropped, bad lines fail fast. |
+| `lib/url.js` | Page classifier: activation view, waitlist, disclosure, verification-URL trimming. |
+| `lib/gmailvariants.js` | Legacy, unused (see below). |
+| `public/index.html` | The webpage UI (single page, no build step). |
+| `test/` | Unit tests, one file per module. Browser parts are mocked. |
+
+### Environment variables
+
+Every variable the code reads is documented in
+[`.env.example`](.env.example) — 23 in total, including three
+optional path overrides (`CREATOR_EMAIL_LIST_FILE`,
+`CREATOR_GMAIL_VARIANTS_FILE`, `CREATOR_RESULTS_FILE`, used
+mainly by the tests). If you add a variable the code reads, add
+it there too, with a placeholder value — never a real one.
+
+### Tests
 
 ```bat
 npm test
@@ -289,6 +405,17 @@ Accounts Center steps, the "can't create" popup path, and the
 batch runner's skip-on-rerun). The browser parts are mocked out —
 no Chromium or network needed. All 254 must pass before a PR is
 opened (see [CONTRIBUTING.md](CONTRIBUTING.md)).
+
+### Legacy files (unused — do not build on them)
+
+- `gmail-variants.txt` + `lib/gmailvariants.js` — dot/plus variants
+  of the creation Gmail. Signup with a variant does not work, so
+  the run never reads these files. They stay in the repo,
+  untouched, in case they are ever needed again.
+- `EMAIL-CHANGE-STEPS.md` — the working notes the email-change
+  and removal steps were built from (dictated steps + live-run
+  observations). Useful background for contributors; not a user
+  guide.
 
 ## Contributing
 
