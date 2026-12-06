@@ -74,6 +74,32 @@ a typo, a clearer log line) can go straight to a PR.
 - Never log values — URLs, labels and counts only. No OTPs, no
   passwords, no mail contents, no cookie values.
 
+## Vibe coding
+
+AI coding tools are welcome here — Muse, Cursor, ChatGPT,
+Copilot and similar. Using them is allowed, not something to
+hide. A few rules apply:
+
+- **Understand every change before you open the PR.** Do not
+  submit code you cannot explain. If the AI rewrote a whole
+  file, trim it back to only the lines your change needs.
+- **Keep PRs small and focused** — one change per PR, same as a
+  hand-written change.
+- **Run `npm test` yourself.** All 254 tests must pass. Never
+  trust the AI's word that the tests pass — run them and put
+  the real result in the PR description.
+- **Never paste secrets into any AI tool.** No `.env` contents,
+  no tokens, no passwords, no real email addresses, no `.ovpn`
+  files. Use placeholders (`your-creation@gmail.com`,
+  `your-otp-inbox@gmail.com`) instead.
+- **Do not let the AI expand the scope.** No new dependencies,
+  no "improvements" to unrelated code, no behaviour changes
+  outside the PR's purpose.
+- **Say so in the PR description** — what changed, the test
+  result, and whether AI tools helped.
+- Human review still applies: the maintainer reviews and merges
+  every PR.
+
 ## License
 
 There is currently **no LICENSE file** in this repo, so
