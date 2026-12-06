@@ -19,6 +19,7 @@ const STORE = path.join(tmpDir, "fingerprints.json");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
+  FORCED_LOCALE,
   cityProfile,
   acceptLanguageFor,
   languagesFor,
@@ -29,7 +30,7 @@ const {
   createStealthContext,
 } = require("../lib/fingerprint");
 
-test("cityProfile: known cities map to their timezone + locale + coordinates", () => {
+test("cityProfile: known cities map to their timezone + coordinates; locale is always en-US", () => {
   const cases = [
     ["us-ash", "America/New_York", "en-US"],
     ["us-atl", "America/New_York", "en-US"],
@@ -39,24 +40,27 @@ test("cityProfile: known cities map to their timezone + locale + coordinates", (
     ["us-phx", "America/Phoenix", "en-US"],
     ["us-lax", "America/Los_Angeles", "en-US"],
     ["us-bdn", "America/Los_Angeles", "en-US"],
-    ["ca-tor", "America/Toronto", "en-CA"],
-    ["ca-van", "America/Vancouver", "en-CA"],
-    ["jp-tyo", "Asia/Tokyo", "ja-JP"],
-    ["jp-osa", "Asia/Tokyo", "ja-JP"],
-    ["sg-sin", "Asia/Singapore", "en-SG"],
-    ["mx-mex", "America/Mexico_City", "es-MX"],
-    ["au-syd", "Australia/Sydney", "en-AU"],
-    ["au-per", "Australia/Perth", "en-AU"],
-    ["au-mel", "Australia/Melbourne", "en-AU"],
-    ["gb-lon", "Europe/London", "en-GB"],
-    ["uk-lon", "Europe/London", "en-GB"],
+    ["ca-tor", "America/Toronto", "en-US"],
+    ["ca-van", "America/Vancouver", "en-US"],
+    ["jp-tyo", "Asia/Tokyo", "en-US"],
+    ["jp-osa", "Asia/Tokyo", "en-US"],
+    ["sg-sin", "Asia/Singapore", "en-US"],
+    ["mx-mex", "America/Mexico_City", "en-US"],
+    ["au-syd", "Australia/Sydney", "en-US"],
+    ["au-per", "Australia/Perth", "en-US"],
+    ["au-mel", "Australia/Melbourne", "en-US"],
+    ["gb-lon", "Europe/London", "en-US"],
+    ["uk-lon", "Europe/London", "en-US"],
     // Non-Muse countries (signup VPN pool, 2026-12-06): the
-    // fingerprint follows the signup exit city, not the US default.
-    ["de-ber", "Europe/Berlin", "de-DE"],
-    ["fr-par", "Europe/Paris", "fr-FR"],
-    ["in-mum", "Asia/Kolkata", "en-IN"],
-    ["br-sao", "America/Sao_Paulo", "pt-BR"],
-    ["nl-ams", "Europe/Amsterdam", "nl-NL"],
+    // fingerprint follows the signup exit city for timezone, not
+    // for language — the page is always en-US (a Spanish exit IP
+    // once rendered the signup page in Spanish).
+    ["de-ber", "Europe/Berlin", "en-US"],
+    ["fr-par", "Europe/Paris", "en-US"],
+    ["in-mum", "Asia/Kolkata", "en-US"],
+    ["br-sao", "America/Sao_Paulo", "en-US"],
+    ["nl-ams", "Europe/Amsterdam", "en-US"],
+    ["es-mad", "Europe/Madrid", "en-US"],
   ];
   for (const [id, tz, locale] of cases) {
     const p = cityProfile(id);
@@ -73,11 +77,26 @@ test("cityProfile: known cities map to their timezone + locale + coordinates", (
 test("cityProfile: unknown city → country default; unknown country/empty → US default", () => {
   assert.deepEqual(cityProfile("us-zzz"), cityProfile("us-nyc"), "unknown US city → US default");
   assert.equal(cityProfile("ca-zzz").timezoneId, "America/Toronto", "unknown CA city → CA default");
-  assert.equal(cityProfile("jp-zzz").locale, "ja-JP", "unknown JP city → JP default");
+  assert.equal(cityProfile("jp-zzz").locale, "en-US", "unknown JP city → forced en-US locale");
   assert.equal(cityProfile("xx-yyy").timezoneId, "America/New_York", "unknown country → US default");
   assert.equal(cityProfile("xx-yyy").locale, "en-US", "unknown country → US locale");
   assert.equal(cityProfile("").locale, "en-US", "empty id → US default");
   assert.equal(cityProfile(null).timezoneId, "America/New_York", "null id → US default");
+});
+
+test("FORCED_LOCALE: the page language is always en-US, whatever the exit city", () => {
+  assert.equal(FORCED_LOCALE, "en-US");
+  // A Spanish exit IP (the live 6 Dec 2026 bug: the signup page
+  // rendered in Spanish) still gets an English page — timezone
+  // follows Madrid, language does not.
+  const madrid = cityProfile("es-mad");
+  assert.equal(madrid.timezoneId, "Europe/Madrid", "timezone follows the signup city");
+  assert.equal(madrid.locale, "en-US", "language is forced en-US");
+  assert.ok(Math.abs(madrid.geolocation.latitude - 40.42) < 0.1, "Madrid latitude is plausible");
+  assert.ok(Math.abs(madrid.geolocation.longitude + 3.7) < 0.1, "Madrid longitude is plausible");
+  const tokyo = cityProfile("jp-tyo");
+  assert.equal(tokyo.timezoneId, "Asia/Tokyo", "timezone follows the signup city");
+  assert.equal(tokyo.locale, "en-US", "language is forced en-US");
 });
 
 test("acceptLanguageFor / languagesFor: headers and navigator agree with the locale", () => {
@@ -89,14 +108,14 @@ test("acceptLanguageFor / languagesFor: headers and navigator agree with the loc
   assert.deepEqual(languagesFor("en-GB"), ["en-GB", "en"]);
 });
 
-test("generateFingerprint: desktop Windows Chrome, language bent to the city", () => {
+test("generateFingerprint: desktop Windows Chrome, language forced to en-US", () => {
   const fp = generateFingerprint(cityProfile("jp-tyo"));
   const nav = fp.fingerprint.navigator;
   assert.match(nav.userAgent, /Windows NT 10\.0/, "Windows UA: " + nav.userAgent);
   assert.match(nav.userAgent, /Chrome\/\d+/, "Chrome UA: " + nav.userAgent);
   assert.equal(nav.platform, "Win32");
-  assert.equal(nav.language, "ja-JP", "language follows the VPN city, not the generator default");
-  assert.deepEqual(nav.languages, ["ja-JP", "ja", "en-US", "en"]);
+  assert.equal(nav.language, "en-US", "language is forced en-US even for a Tokyo exit IP");
+  assert.deepEqual(nav.languages, ["en-US", "en"]);
   assert.ok(nav.hardwareConcurrency >= 2, "plausible core count");
   assert.ok(fp.fingerprint.screen.width >= 1280, "desktop screen width");
   assert.ok(fp.headers, "headers travel with the fingerprint");
@@ -127,7 +146,7 @@ test("getOrCreateFingerprint: generated once per mail, reused on re-runs", () =>
   );
 });
 
-test("getOrCreateFingerprint: the language follows the CURRENT run's VPN city", () => {
+test("getOrCreateFingerprint: the language stays en-US when the city changes", () => {
   const mail = "muse11zzzz@sideproject.cyou";
   const us = getOrCreateFingerprint({ mail, locationId: "us-ash", fingerprintsFile: STORE });
   assert.equal(us.fingerprint.fingerprint.navigator.language, "en-US");
@@ -135,8 +154,9 @@ test("getOrCreateFingerprint: the language follows the CURRENT run's VPN city", 
   const jp = getOrCreateFingerprint({ mail, locationId: "jp-tyo", fingerprintsFile: STORE });
   assert.equal(jp.isNew, false, "same account, same identity");
   assert.equal(jp.fingerprint.fingerprint.navigator.userAgent, ua, "UA unchanged when the city changes");
-  assert.equal(jp.fingerprint.fingerprint.navigator.language, "ja-JP", "language follows the new city");
-  assert.equal(loadFingerprints(STORE)[mail].locale, "ja-JP", "the stored entry records the new locale");
+  assert.equal(jp.fingerprint.fingerprint.navigator.language, "en-US", "language stays en-US on a Tokyo exit IP");
+  assert.equal(jp.profile.timezoneId, "Asia/Tokyo", "timezone follows the new city");
+  assert.equal(loadFingerprints(STORE)[mail].locale, "en-US", "the stored entry records the forced locale");
 });
 
 test("loadFingerprints: missing or corrupt file → empty store, never a throw", () => {
@@ -183,13 +203,13 @@ test("createStealthContext: the real injector gets the city profile as context o
   assert.equal(context, fakeContext, "returns the injected context");
   assert.equal(isNew, true);
   assert.equal(profile.timezoneId, "Australia/Perth");
-  assert.equal(profile.locale, "en-AU");
+  assert.equal(profile.locale, "en-US", "locale is forced en-US, timezone follows the VPN city");
   const opts = seen.newContextOptions;
   assert.equal(opts.timezoneId, "Australia/Perth", "timezone follows the VPN city");
-  assert.equal(opts.locale, "en-AU", "locale follows the VPN city");
+  assert.equal(opts.locale, "en-US", "locale is forced en-US");
   assert.deepEqual(opts.geolocation, profile.geolocation, "geolocation follows the VPN city");
   assert.deepEqual(opts.permissions, ["geolocation"]);
-  assert.equal(opts.extraHTTPHeaders["accept-language"], "en-AU,en;q=0.9", "Accept-Language matches the locale");
+  assert.equal(opts.extraHTTPHeaders["accept-language"], "en-US,en;q=0.9", "Accept-Language is en-US");
   assert.match(opts.userAgent, /Windows NT 10\.0/, "the generated UA is the context UA");
   assert.ok(typeof seen.initScript === "string" && seen.initScript.length > 100, "a fingerprint init script was attached");
   assert.ok(logs.some((m) => /Stealth context ready/.test(m)), "the setup is logged");

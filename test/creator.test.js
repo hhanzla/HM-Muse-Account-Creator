@@ -49,6 +49,10 @@ const {
   FIRST_NAMES,
   LAST_NAMES,
   MONTH_NAMES,
+  MONTH_NAMES_BY_LANG,
+  monthOptionIndex,
+  numericOptionIndex,
+  positionalNumericIndex,
   submitFormForInput,
   waitForCodeInput,
   waitForProfileAdvance,
@@ -94,6 +98,13 @@ class FakeEl {
     // completing.
     this.visible = true;
     this.enabled = true;
+    // <select> options as child <option> elements, so locators like
+    // select.locator("option") see them — real Playwright does.
+    if (this.tag === "select") {
+      for (const v of this.options) {
+        this.append(new FakeEl({ tag: "option", attrs: { value: v }, text: v }));
+      }
+    }
   }
   get tagName() {
     return this.tag.toUpperCase();
@@ -125,10 +136,19 @@ class FakeEl {
   fill(v) {
     this.value = v;
   }
-  // Playwright's selectOption matches by value or label; the fake
-  // only knows the option values it was built with, and throws when
-  // the value is not among them — like the real one.
+  // Playwright's selectOption matches by value or label, or by
+  // { index }; the fake only knows the option values it was built
+  // with, and throws when the value is not among them — like the
+  // real one.
   selectOption(v) {
+    if (v && typeof v === "object" && typeof v.index === "number") {
+      if (v.index < 0 || v.index >= this.options.length) {
+        throw new Error("No option at index: " + v.index);
+      }
+      this.selectedValue = this.options[v.index];
+      this.value = this.options[v.index];
+      return;
+    }
     const val = typeof v === "string" ? v : (v && (v.value ?? v.label)) || "";
     if (this.options.length && !this.options.includes(val)) {
       throw new Error("No option with value or label: " + val);
@@ -1450,39 +1470,59 @@ function ageOf(dob, nowMs = Date.now()) {
   return age;
 }
 
-function profileFormEl({ dobKind = "selects", monthOptions = null } = {}) {
+function profileFormEl({ dobKind = "selects", monthOptions = null, spanish = false } = {}) {
   const form = new FakeEl({ tag: "form" });
+  // The Spanish form (live 6 Dec 2026: a signup over a Spanish VPN
+  // exit rendered the whole page in Spanish): the name fields are
+  // Nombre / Apellido — no English label, name or autocomplete —
+  // and the DOB selects are Día, Mes, Año in THAT order with no
+  // name/id/aria-label, each with a placeholder first ("Día",
+  // "Mes", "Año") and the month names in Spanish.
   const first = form.append(
-    new FakeEl({ tag: "input", attrs: { name: "firstName", placeholder: "First name", autocomplete: "given-name" } })
+    new FakeEl({ tag: "input", attrs: spanish
+      ? { type: "text" }
+      : { name: "firstName", placeholder: "First name", autocomplete: "given-name" } })
   );
   const last = form.append(
-    new FakeEl({ tag: "input", attrs: { name: "lastName", placeholder: "Last name", autocomplete: "family-name" } })
+    new FakeEl({ tag: "input", attrs: spanish
+      ? { type: "text" }
+      : { name: "lastName", placeholder: "Last name", autocomplete: "family-name" } })
   );
   let month, day, year;
   if (dobKind === "selects") {
     const years = [];
     for (let y = 1960; y <= 2008; y++) years.push(String(y));
-    month = form.append(
-      new FakeEl({
-        tag: "select",
-        attrs: { name: "birthMonth" },
-        options: monthOptions || ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"],
-      })
-    );
-    day = form.append(
-      new FakeEl({
-        tag: "select",
-        attrs: { name: "birthDay" },
-        options: Array.from({ length: 31 }, (_, i) => String(i + 1)),
-      })
-    );
-    year = form.append(new FakeEl({ tag: "select", attrs: { name: "birthYear" }, options: years }));
+    month = new FakeEl({
+      tag: "select",
+      attrs: spanish ? {} : { name: "birthMonth" },
+      options: spanish
+        ? ["Mes", "enero", "febrero", "marzo", "abril", "mayo", "junio",
+           "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
+        : (monthOptions || ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"]),
+    });
+    day = new FakeEl({
+      tag: "select",
+      attrs: spanish ? {} : { name: "birthDay" },
+      options: spanish
+        ? ["Día", ...Array.from({ length: 31 }, (_, i) => String(i + 1))]
+        : Array.from({ length: 31 }, (_, i) => String(i + 1)),
+    });
+    year = new FakeEl({
+      tag: "select",
+      attrs: spanish ? {} : { name: "birthYear" },
+      options: spanish ? ["Año", ...years] : years,
+    });
+    // Spanish page order is Día, Mes, Año — English is month, day,
+    // year. A positional [month, day, year] guess would swap month
+    // and day on the Spanish page.
+    if (spanish) { form.append(day); form.append(month); form.append(year); }
+    else { form.append(month); form.append(day); form.append(year); }
   } else {
     month = form.append(new FakeEl({ tag: "input", attrs: { name: "birthMonth", placeholder: "Month" } }));
     day = form.append(new FakeEl({ tag: "input", attrs: { name: "birthDay", placeholder: "Day" } }));
     year = form.append(new FakeEl({ tag: "input", attrs: { name: "birthYear", placeholder: "Year" } }));
   }
-  const cont = form.append(new FakeEl({ tag: "button", attrs: { type: "submit" }, text: "Continue" }));
+  const cont = form.append(new FakeEl({ tag: "button", attrs: { type: "submit" }, text: spanish ? "Confirmar" : "Continue" }));
   return { form, first, last, month, day, year, cont };
 }
 
@@ -1585,6 +1625,72 @@ test("fillProfileForm: a month dropdown with month-name options falls back to th
   const got = await fillProfileForm({ page, onLog: () => {}, isStopped: () => false });
   assert.equal(prof.month.selectedValue, MONTH_NAMES[got.dob.month - 1]);
   assert.equal(prof.cont.clicked, 1);
+});
+
+// The live 6 Dec 2026 failure: a signup over a Spanish VPN exit
+// rendered the whole form in Spanish (Nombre / Apellido, Día, Mes,
+// Año, month "diciembre") and the script filled NOTHING — the
+// name fields matched no English label and the month matched no
+// English name. The name must still land (first two text inputs,
+// in DOM order) and the DOB must still land (month by index, day
+// and year by value), with the Día/Mes/Año order NOT swapping
+// month and day.
+test("fillProfileForm: a Spanish-rendered form still fills name + DOB (position + index)", async () => {
+  const root = new FakeEl({ tag: "div" });
+  const prof = profileFormEl({ spanish: true });
+  root.append(prof.form);
+  const page = new FakePage(root, { url: "https://muse.ai/", bodyText: PROFILE_TEXT });
+  const got = await fillProfileForm({ page, onLog: () => {}, isStopped: () => false });
+  // Names: the first two text inputs, in DOM order — Nombre then
+  // Apellido — even though neither carries an English label.
+  assert.ok(FIRST_NAMES.includes(got.firstName));
+  assert.ok(LAST_NAMES.includes(got.lastName));
+  assert.equal(prof.first.value, got.firstName, "first name landed in the first text input");
+  assert.equal(prof.last.value, got.lastName, "last name landed in the second text input");
+  // DOB: the month select is the SECOND select on the Spanish page
+  // (Día first), and its options are Spanish names — the month
+  // lands by index, not by an English name match.
+  assert.equal(prof.month.selectedValue, MONTH_NAMES_BY_LANG[got.dob.month - 1][1],
+    "month landed on its Spanish name (month " + got.dob.month + ")");
+  assert.equal(prof.day.selectedValue, String(got.dob.day), "day landed");
+  assert.equal(prof.year.selectedValue, String(got.dob.year), "year landed");
+  assert.equal(prof.cont.clicked, 1, "the form's Confirmar was submitted");
+  const age = ageOf(got.dob);
+  assert.ok(age >= 18 && age <= 45, "filled DOB is 18–45 (age " + age + ")");
+});
+
+test("monthOptionIndex: Spanish / German / French month names resolve to the right index", () => {
+  // Options as a Spanish page renders them: placeholder + names.
+  const spanish = ["Mes", "enero", "febrero", "marzo", "abril", "mayo", "junio",
+    "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
+    .map((t) => ({ value: t, text: t }));
+  assert.equal(monthOptionIndex(spanish, 1), 1, "enero = January");
+  assert.equal(monthOptionIndex(spanish, 12), 12, "diciembre = December");
+  assert.equal(monthOptionIndex(spanish, 6), 6, "junio = June");
+  const german = ["Januar", "Februar", "März", "April", "Mai", "Juni",
+    "Juli", "August", "September", "Oktober", "November", "Dezember"]
+    .map((t) => ({ value: t, text: t }));
+  assert.equal(monthOptionIndex(german, 3), 2, "März = March (diacritic)");
+  assert.equal(monthOptionIndex(german, 12), 11, "Dezember = December");
+  // A list of 12 unknown month names in order still resolves by
+  // position alone.
+  const unknown = Array.from({ length: 12 }, (_, i) => ({ value: "m" + (i + 1), text: "m" + (i + 1) }));
+  assert.equal(monthOptionIndex(unknown, 1), 0, "first of 12 = January");
+  assert.equal(monthOptionIndex(unknown, 12), 11, "twelfth of 12 = December");
+  // Numeric values resolve by value.
+  const numeric = Array.from({ length: 12 }, (_, i) => ({ value: String(i + 1), text: String(i + 1) }));
+  assert.equal(monthOptionIndex(numeric, 9), 8, "value 9 = September");
+  // Not a month list at all: -1.
+  assert.equal(monthOptionIndex([{ value: "x", text: "x" }], 5), -1);
+});
+
+test("positionalNumericIndex: day options with a placeholder resolve by position", () => {
+  const days = ["Día", ...Array.from({ length: 31 }, (_, i) => String(i + 1))]
+    .map((t) => ({ value: t, text: t }));
+  assert.equal(positionalNumericIndex(days, 1, 31), 1, "day 1 is the first real option");
+  assert.equal(positionalNumericIndex(days, 31, 31), 31, "day 31 is the last option");
+  assert.equal(numericOptionIndex(days, 15), 15, "day 15 matches by value");
+  assert.equal(numericOptionIndex([{ value: "x", text: "x" }], 15), -1, "no match: -1");
 });
 
 test("fillProfileForm: text-input DOB fallback fills month/day/year inputs", async () => {
