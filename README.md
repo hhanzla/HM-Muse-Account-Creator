@@ -243,6 +243,24 @@ file-level:
   The bypass countries (and the webpage checkboxes) are
   untouched — they still control the waitlist bypass only.
 
+- **Direct domain signup (EXPERIMENT, 2026-12-06)** — the
+  creation Gmails are burning fast (hanzlahorror ~19 accounts,
+  darknet 5, monkeybhai 1 — each robot check can escalate to a
+  48-hour face verification), and the mail-change + removal flow
+  is the most fragile part of the run. With
+  `SIGNUP_DIRECT_DOMAIN=1` (or the webpage toggle "Sign up with
+  the domain mail directly") each account signs up DIRECTLY with
+  its own domain mail from email.txt and the mail change +
+  removal are skipped — the account keeps its own mail from the
+  start. The signup code is sent to the domain mail, which
+  forwards to the OTP inbox, so connect the OTP INBOX on the
+  webpage (which=otp) before a direct run; the creation Gmail is
+  not needed for it. Default OFF — the Gmail flow is exactly as
+  before. Reversing is just flipping the flag (or the toggle)
+  back — no code change. Whether Meta accepts a domain mail at
+  signup at all is still unproven — that is what the experiment
+  tests.
+
 - **No credentials anywhere in the repo.** `.env`, `email.txt`,
   `config/`, `data/` and `*.ovpn` are gitignored. The Surfshark
   password is written to a temp file for OpenVPN only and deleted

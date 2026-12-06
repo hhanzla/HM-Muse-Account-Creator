@@ -134,6 +134,98 @@ test("every account is created with the same plain creation Gmail, and targets t
   assert.deepEqual(rows.map((r) => r.signupGmail), [CREATOR_GMAIL, CREATOR_GMAIL], "the creation Gmail is recorded on each row");
 });
 
+test("direct domain signup: each account signs up with its own domain mail, the flag is passed through, and the row records it", async () => {
+  // EXPERIMENT (2026-12-06): with directDomain: true the runner
+  // hands the engine each account's OWN domain mail as the signup
+  // mail (not the creation Gmail) and the flag, so the engine
+  // skips the mail change + removal. The row records the domain
+  // mail as the signup Gmail.
+  const seen = [];
+  const createFn = async (opts) => {
+    seen.push({ gmail: opts.gmail, domainMail: opts.domainMail, directDomain: opts.directDomain });
+    return { ...createdRow(opts.domainMail, "us-lax"), signupGmail: opts.gmail };
+  };
+  const vpnFactory = () => ({
+    locations: () => [{ id: "us-nyc", label: "US NYC", country: "us", file: "nyc.ovpn", files: ["nyc.ovpn"] }],
+    disconnect: async () => {},
+  });
+  process.env.CREATOR_RESULTS_FILE = path.join(tmpDir, "results-direct.json");
+  delete require.cache[require.resolve("../lib/results")];
+  delete require.cache[require.resolve("../lib/runner")];
+  const { Runner: RunnerDirect } = require("../lib/runner");
+  const { loadResults: loadDirect } = require("../lib/results");
+  const runner = new RunnerDirect({ createFn, vpnFactory });
+  assert.equal(runner.start({ emails: [MAIL1, MAIL2], countries: ["us"], directDomain: true, gapMinMs: 0, gapMaxMs: 0 }), true);
+  await runner._runPromise;
+  assert.deepEqual(seen.map((s) => s.gmail), [MAIL1, MAIL2], "each account signs up with its own domain mail");
+  assert.deepEqual(seen.map((s) => s.domainMail), [MAIL1, MAIL2], "the target mails go in order");
+  assert.deepEqual(seen.map((s) => s.directDomain), [true, true], "the flag reaches the engine");
+  assert.equal(runner.getStatus().directDomain, true, "status reports direct mode for the run");
+  assert.ok(runner.logLines.some((l) => /direct domain signup/.test(l.msg)), "the run start logs direct mode");
+  const rows = loadDirect();
+  assert.deepEqual(rows.map((r) => r.signupGmail), [MAIL1, MAIL2], "the domain mail is recorded as the signup Gmail");
+});
+
+test("direct domain signup is off by default — the creation Gmail is used and status reports it off", async () => {
+  // No flag anywhere (env unset, no toggle): the default flow is
+  // exactly today's — every account with the creation Gmail.
+  delete process.env.SIGNUP_DIRECT_DOMAIN;
+  const seen = [];
+  const createFn = async (opts) => {
+    seen.push({ gmail: opts.gmail, directDomain: opts.directDomain });
+    return { ...createdRow(opts.domainMail, "us-lax"), signupGmail: opts.gmail };
+  };
+  const vpnFactory = () => ({
+    locations: () => [{ id: "us-nyc", label: "US NYC", country: "us", file: "nyc.ovpn", files: ["nyc.ovpn"] }],
+    disconnect: async () => {},
+  });
+  process.env.CREATOR_RESULTS_FILE = path.join(tmpDir, "results-direct-off.json");
+  delete require.cache[require.resolve("../lib/results")];
+  delete require.cache[require.resolve("../lib/runner")];
+  const { Runner: RunnerOff } = require("../lib/runner");
+  const runner = new RunnerOff({ createFn, vpnFactory });
+  assert.equal(runner.start({ emails: [MAIL1], countries: ["us"], gapMinMs: 0, gapMaxMs: 0 }), true);
+  await runner._runPromise;
+  assert.deepEqual(seen.map((s) => s.gmail), [CREATOR_GMAIL], "the creation Gmail is used when the flag is off");
+  assert.deepEqual(seen.map((s) => s.directDomain), [false], "the engine gets directDomain: false");
+  assert.equal(runner.getStatus().directDomain, false, "status reports direct mode off");
+});
+
+test("direct domain signup: SIGNUP_DIRECT_DOMAIN=1 turns it on without the toggle, and the toggle overrides it", async () => {
+  // The .env flag turns direct mode on for runs started without
+  // the page; the webpage toggle (start's directDomain) wins when
+  // it is sent — false here turns a flagged-on env back off.
+  process.env.CREATOR_RESULTS_FILE = path.join(tmpDir, "results-direct-env.json");
+  delete require.cache[require.resolve("../lib/results")];
+  delete require.cache[require.resolve("../lib/runner")];
+  const { Runner: RunnerEnv } = require("../lib/runner");
+  const vpnFactory = () => ({
+    locations: () => [{ id: "us-nyc", label: "US NYC", country: "us", file: "nyc.ovpn", files: ["nyc.ovpn"] }],
+    disconnect: async () => {},
+  });
+  const seen = [];
+  const createFn = async (opts) => {
+    seen.push(opts.directDomain);
+    return { ...createdRow(opts.domainMail, "us-lax"), signupGmail: opts.gmail };
+  };
+  process.env.SIGNUP_DIRECT_DOMAIN = "1";
+  try {
+    const runner = new RunnerEnv({ createFn, vpnFactory });
+    assert.equal(runner.start({ emails: [MAIL1], countries: ["us"], gapMinMs: 0, gapMaxMs: 0 }), true);
+    await runner._runPromise;
+    assert.deepEqual(seen, [true], "the .env flag turns direct mode on");
+    assert.equal(runner.getStatus().directDomain, true);
+    // Same env, but the toggle says false: the toggle wins.
+    const runner2 = new RunnerEnv({ createFn, vpnFactory });
+    assert.equal(runner2.start({ emails: [MAIL2], countries: ["us"], directDomain: false, gapMinMs: 0, gapMaxMs: 0 }), true);
+    await runner2._runPromise;
+    assert.deepEqual(seen, [true, false], "the toggle overrides the env flag");
+    assert.equal(runner2.getStatus().directDomain, false);
+  } finally {
+    delete process.env.SIGNUP_DIRECT_DOMAIN;
+  }
+});
+
 test("a needs-change row is retried with the same creation Gmail — created rows are the only skip", async () => {
   // Fresh results file, pre-seeded: MAIL1 already created (skipped),
   // MAIL2 created_needs_email_change — its account still sits on the

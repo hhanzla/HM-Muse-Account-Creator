@@ -935,6 +935,108 @@ test("createAccount: a code sent at submit time is picked (cutoff is before the 
   }
 });
 
+test("createAccount: direct domain signup signs up with the domain mail, reads the OTP from the OTP inbox, and skips the mail change + removal", async () => {
+  // EXPERIMENT (2026-12-06): directDomain: true signs the account
+  // up with its own domain mail instead of the creation Gmail.
+  // The signup code is sent to that mail, which forwards to the
+  // OTP inbox — so the provider is asked with inbox "otp", not
+  // "creator". After the chat loads the mail change and the
+  // removal are skipped entirely: the row is "created" on the
+  // domain mail, and Settings is never clicked (no change/remove
+  // was ever attempted).
+  const flow = signupFlow();
+  const seen = [];
+  const provider = recordingProvider(seen, () => ({
+    code: "399912",
+    dateMs: flow.sentAt() + 50,
+    from: "notification@email.meta.com",
+    subject: "Use code 399912 to log in",
+  }));
+  const restore = stubPlaywright(flow.page);
+  try {
+    const logs = [];
+    const row = await createAccount({
+      ...SIGNUP_OPTS,
+      gmail: "muse9xxxx@devlink.bond",
+      directDomain: true,
+      onLog: (m) => logs.push(m),
+      otpProvider: provider,
+    });
+    assert.equal(row.status, "created", "direct signup ends done — no mail change pending");
+    assert.equal(row.gmail, "muse9xxxx@devlink.bond", "the account keeps its own domain mail");
+    assert.equal(row.domainMail, "muse9xxxx@devlink.bond");
+    assert.equal(row.signupGmail, "muse9xxxx@devlink.bond", "the signup mail is recorded on the row");
+    assert.ok(row.createdAt, "createdAt recorded — the code was accepted");
+    assert.equal(seen.length, 1, "OTP fetched once — no second fetch for a mail change");
+    assert.equal(seen[0].inbox, "otp", "the signup OTP comes from the OTP inbox in direct mode");
+    assert.equal(seen[0].address, "muse9xxxx@devlink.bond", "the signup OTP search is to:<the domain mail>");
+    assert.ok(logs.some((m) => /Direct domain signup — the account is already on its own domain mail/.test(m)), "the skip was logged");
+    assert.equal(flow.settings().clicked, 0, "Settings was never clicked — no change/remove attempted");
+  } finally {
+    restore();
+  }
+});
+
+test("createAccount: direct domain signup already logged in is done at once — no change, no removal retry, no OTP", async () => {
+  // The domain mail already has an account and is logged in: the
+  // chat loads at open. In direct mode the account is already on
+  // its own domain mail, so the row is "created" at once — the
+  // removal retry is never reached and no OTP is fetched.
+  const { page, root } = loginPage();
+  const settings = landOnChat(page, root);
+  const logs = [];
+  let otpCalls = 0;
+  const provider = async () => {
+    otpCalls++;
+    throw new Error("OTP must not be fetched for an already-logged-in account");
+  };
+  const restore = stubPlaywright(page);
+  try {
+    const row = await createAccount({
+      ...SIGNUP_OPTS,
+      gmail: "muse9xxxx@devlink.bond",
+      directDomain: true,
+      onLog: (m) => logs.push(m),
+      otpProvider: provider,
+    });
+    assert.equal(row.status, "created", "already on its own domain mail — done");
+    assert.equal(row.gmail, "muse9xxxx@devlink.bond");
+    assert.equal(row.createdAt, null, "no createdAt — no new account was created");
+    assert.ok(row.accessedAt, "accessedAt recorded");
+    assert.equal(row.error, "");
+    assert.equal(settings.clicked, 0, "Settings was never clicked — no removal retry");
+    assert.equal(otpCalls, 0, "no OTP fetched — the signup never started");
+    assert.ok(logs.some((m) => /direct domain signup: the account is already on its own domain mail/.test(m)), "the direct already-logged-in path was logged");
+  } finally {
+    restore();
+  }
+});
+
+test("createAccount: directDomain: false behaves exactly like the default — signup OTP from the creation Gmail's inbox", async () => {
+  // The flag defaults off: an explicit false must not change
+  // anything — the signup OTP still comes from the creation
+  // Gmail's inbox and the account ends on the creation Gmail.
+  const { page, sentAt } = signupFlow();
+  const seen = [];
+  const provider = recordingProvider(seen, () => ({
+    code: "399912",
+    dateMs: sentAt() + 50,
+    from: "notification@email.meta.com",
+    subject: "Use code 399912 to log in",
+  }));
+  const restore = stubPlaywright(page);
+  try {
+    const row = await createAccount({ ...SIGNUP_OPTS, directDomain: false, otpProvider: provider });
+    assert.equal(row.status, "created_needs_email_change");
+    assert.equal(row.gmail, "hanzlahorror@gmail.com", "the account stays on the creation Gmail");
+    assert.equal(seen.length, 1, "OTP fetched once");
+    assert.equal(seen[0].inbox, "creator", "the signup OTP comes from the creation Gmail's own inbox");
+    assert.equal(seen[0].address, "hanzlahorror@gmail.com");
+  } finally {
+    restore();
+  }
+});
+
 test("createAccount: a full run ends at created_needs_email_change with Settings open", async () => {
   // A full run must end with the account created on the creation
   // Gmail and Settings open: signup on the creation Gmail, chat

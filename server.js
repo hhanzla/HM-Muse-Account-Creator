@@ -20,7 +20,7 @@
  * API:
  *   GET  /                        — the control page
  *   GET  /api/status              — run state + log + Gmail/VPN/email.txt status
- *   POST /api/start { countries[], gapMinSec, gapMaxSec, headed } — start a batch (202)
+ *   POST /api/start { countries[], gapMinSec, gapMaxSec, headed, directDomain } — start a batch (202)
  *   POST /api/stop                — stop the run
  *   POST /api/otp { code }        — type a code by hand (manual fallback)
  *   GET  /api/results             — data/results.json rows
@@ -184,8 +184,8 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 400, { error: "The max gap must be at least the min gap." });
         return;
       }
-      runner.start({ emails, countries, gapMinMs, gapMaxMs, headed: data && data.headed === true });
-      sendJson(res, 202, { ok: true, started: true, total: emails.length, countries, headed: runner.headed });
+      runner.start({ emails, countries, gapMinMs, gapMaxMs, headed: data && data.headed === true, directDomain: data && data.directDomain === true });
+      sendJson(res, 202, { ok: true, started: true, total: emails.length, countries, headed: runner.headed, directDomain: runner.directDomainEnabled() });
       return;
     }
 
