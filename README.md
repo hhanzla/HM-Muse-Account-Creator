@@ -10,7 +10,16 @@ muse-mails from `email.txt` (one mail per line) there himself, for
 now; he will dictate the steps later. The same steps Hanzla does by
 hand, per account:
 
-1. **Sign up on the creation Gmail** — VPN OFF → muse.ai → wait for the
+1. **Sign up on the creation Gmail** — over a VPN in a country
+   where Muse is NOT available (IP rotation, 2026-12-06): a fresh
+   location per account, drawn from a shuffled deck of every
+   non-Muse country in `config/ovpn/` — so the signup IP changes
+   every time instead of every account signing up from Hanzla's own
+   IP (the robot check hit after ~19 accounts on one Gmail and
+   after 5 on the next — same IP both times). Until the non-Muse
+   server files are downloaded, signup stays VPN-off exactly as
+   before; `SIGNUP_VPN=0` turns the signup VPN off entirely.
+   Then muse.ai → wait for the
    page to load (the Continue button is greyed out while it loads;
    the script only touches the form once Continue is visible AND
    enabled) → enter the creation Gmail (`hanzlahorror@gmail.com`)
@@ -218,6 +227,17 @@ file-level:
   account) — a later account never re-tries a city that already
   failed in this run. The working city is tried first for the next
   account, and dropped the moment it fails.
+
+- **Signup rotation (2026-12-06)** — the signup pool is the
+  opposite of the bypass pool: every `.ovpn` country in the folder
+  EXCEPT the seven Muse countries. Each account draws the next
+  location from a shuffled deck (no repeat until the pool cycles,
+  then it reshuffles); a city that fails to connect is skipped for
+  the rest of the run, and after 3 failed draws the account signs
+  up VPN-off instead of failing. The fingerprint's timezone/locale
+  follow the signup city. The bypass countries (and the webpage
+  checkboxes) are untouched — they still control the waitlist
+  bypass only.
 
 - **No credentials anywhere in the repo.** `.env`, `email.txt`,
   `config/`, `data/` and `*.ovpn` are gitignored. The Surfshark

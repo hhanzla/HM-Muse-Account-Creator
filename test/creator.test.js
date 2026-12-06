@@ -37,6 +37,7 @@ const { EventEmitter } = require("node:events");
 const {
   createAccount,
   bypassWaitlist,
+  pickExpectedLocationId,
   openSettings,
   changeEmail,
   removeOldMail,
@@ -5250,4 +5251,63 @@ test("createAccount in headed mode: a Stop pressed during the Settings hold stil
     if (pending) await pending.catch(() => {});
     restore();
   }
+});
+
+test("pickExpectedLocationId: signup location wins, then the working bypass location, then the first list location", () => {
+  const us = { id: "us-nyc" };
+  const de = { id: "de-ber" };
+  assert.equal(
+    pickExpectedLocationId({ signupLocation: de, preferredLocation: us, vpnLocations: [us] }),
+    "de-ber",
+    "the signup city is the one the browser opens over"
+  );
+  assert.equal(pickExpectedLocationId({ preferredLocation: us, vpnLocations: [us] }), "us-nyc");
+  assert.equal(pickExpectedLocationId({ vpnLocations: [us] }), "us-nyc");
+  assert.equal(pickExpectedLocationId({ signupLocation: "fr-par" }), "fr-par", "a plain id string works too");
+  assert.equal(pickExpectedLocationId({ preferredLocation: "ca-tor" }), "ca-tor");
+  assert.equal(pickExpectedLocationId({}), "");
+  assert.equal(pickExpectedLocationId(), "");
+});
+
+test("createAccount: with a signup VPN connected, the startup does NOT disconnect it; without one it does", async () => {
+  // IP rotation (2026-12-06): the runner connects the signup tunnel
+  // before the engine starts — the engine must leave it alone. The
+  // old VPN-off startup disconnects once.
+  const runOnce = async ({ signupLocation }) => {
+    const { page, sentAt } = signupFlow();
+    const provider = recordingProvider([], () => ({
+      code: "399912",
+      dateMs: sentAt() + 50,
+      from: "notification@email.meta.com",
+      subject: "Use code 399912 to log in",
+    }));
+    const restore = stubPlaywright(page);
+    try {
+      let disconnects = 0;
+      const vpn = {
+        disconnect: async () => { disconnects++; },
+        connect: async () => { throw new Error("the engine must not connect — the runner already did"); },
+      };
+      const logs = [];
+      const row = await createAccount({
+        ...SIGNUP_OPTS,
+        vpn,
+        signupLocation,
+        onLog: (m) => logs.push(m),
+        otpProvider: provider,
+      });
+      assert.equal(row.status, "created_needs_email_change", "the signup still completes");
+      return { disconnects, logs };
+    } finally {
+      restore();
+    }
+  };
+
+  const off = await runOnce({ signupLocation: null });
+  assert.equal(off.disconnects, 1, "VPN-off startup disconnects the tunnel");
+  assert.ok(off.logs.some((m) => /VPN off — starting signup with VPN off/.test(m)));
+
+  const on = await runOnce({ signupLocation: { id: "de-ber", label: "DE BER" } });
+  assert.equal(on.disconnects, 0, "a connected signup tunnel is left alone");
+  assert.ok(on.logs.some((m) => /Signup VPN connected \(de-ber\) — signing up over VPN/.test(m)));
 });

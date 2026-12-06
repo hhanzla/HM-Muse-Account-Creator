@@ -49,7 +49,25 @@ test("appendResult: missing fields default safely (failed row, no createdAt)", (
   assert.equal(row.createdAt, null);
   assert.equal(row.accessedAt, null);
   assert.equal(row.vpnLocation, "");
+  assert.equal(row.signupVpnLocation, "", "no signup VPN recorded when the signup ran VPN-off");
   assert.equal(row.status, "failed");
+});
+
+test("appendResult: the signup VPN location is recorded on the row", () => {
+  const file = tmpFile();
+  const row = appendResult(
+    {
+      gmail: "muse9xxxx@devlink.bond",
+      domainMail: "muse9xxxx@devlink.bond",
+      status: "created",
+      vpnLocation: "us-nyc",
+      signupVpnLocation: "de-ber",
+    },
+    file
+  );
+  assert.equal(row.signupVpnLocation, "de-ber", "the signup city survives the round-trip");
+  assert.equal(row.vpnLocation, "us-nyc", "the bypass city stays separate");
+  assert.deepEqual(loadResults(file)[0], row);
 });
 
 test("loadResults: missing or broken file is an empty list, never a crash", () => {
