@@ -8,14 +8,14 @@
 
 ## Test result
 
-<!-- Paste the result of `npm test` run locally. All 254 tests must pass. -->
+<!-- Paste the result of `npm test` run locally. All 251 tests must pass (1 skipped by design). Example: 250 pass, 1 skipped, 0 fail. -->
 
 ```
 ```
 
 ## Checklist
 
-- [ ] `npm test` passes (all 254 tests).
+- [ ] `npm test` passes (all 251 tests; 1 skipped by design).
 - [ ] No secrets in this PR — no OTPs, passwords, tokens, real email addresses, or `.env` / `.ovpn` contents.
 - [ ] Small and focused — one change per PR.
 - [ ] English only, including comments.
