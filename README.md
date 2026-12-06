@@ -79,7 +79,7 @@ detail.
   OTP box, results table.
 - Idempotent re-runs: finished accounts are skipped, unfinished
   ones are retried from their actual state.
-- 254 unit tests, browser parts mocked — no network needed to run
+- 251 unit tests, browser parts mocked — no network needed to run
   them.
 
 ## What it does, per account
@@ -443,13 +443,14 @@ it there too, with a placeholder value — never a real one.
 npm test
 ```
 
-254 unit tests for the pure logic (URL trimming, location
+251 unit tests for the pure logic (URL trimming, location
 rotation, OTP parsing/selection, `createdAt` handling, output
 JSON shape, the `email.txt` list reader, the Settings /
 Accounts Center steps, the "can't create" popup path, and the
 batch runner's skip-on-rerun). The browser parts are mocked out —
-no Chromium or network needed. All 254 must pass before a PR is
-opened (see [CONTRIBUTING.md](CONTRIBUTING.md)).
+no Chromium or network needed. All 251 must pass before a PR is
+opened (1 is skipped by design when no real `.ovpn` files are
+present; see [CONTRIBUTING.md](CONTRIBUTING.md)).
 
 ### Legacy files (unused — do not build on them)
 
