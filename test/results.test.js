@@ -20,7 +20,7 @@ test("appendResult/loadResults: round-trip keeps the full row shape", () => {
     {
       gmail: "muse9xxxx@devlink.bond",
       domainMail: "muse9xxxx@devlink.bond",
-      signupGmail: "hanzlahorror+creator1@gmail.com",
+      signupGmail: "your-creation+creator1@gmail.com",
       createdAt: "2026-12-01T06:00:00.000Z",
       accessedAt: "2026-12-01T06:02:00.000Z",
       status: "created",
@@ -31,7 +31,7 @@ test("appendResult/loadResults: round-trip keeps the full row shape", () => {
   );
   assert.equal(row.gmail, "muse9xxxx@devlink.bond");
   assert.equal(row.domainMail, "muse9xxxx@devlink.bond", "the target mail is recorded on the row");
-  assert.equal(row.signupGmail, "hanzlahorror+creator1@gmail.com", "the signup variant is recorded on the row");
+  assert.equal(row.signupGmail, "your-creation+creator1@gmail.com", "the signup variant is recorded on the row");
   assert.equal(row.createdAt, "2026-12-01T06:00:00.000Z");
   assert.equal(row.accessedAt, "2026-12-01T06:02:00.000Z");
   assert.equal(row.status, "created");

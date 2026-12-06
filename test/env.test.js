@@ -12,7 +12,7 @@ test("parseEnvText: keys, values, quotes, comments, blanks", () => {
     [
       "# a comment",
       "",
-      "FORWARD_GMAIL=hazzimasood@gmail.com",
+      "FORWARD_GMAIL=your-otp-inbox@gmail.com",
       "SURFSHARK_PASS=\"p@ss=word\"",
       "SINGLE='quoted value'",
       "EMPTY=",
@@ -20,7 +20,7 @@ test("parseEnvText: keys, values, quotes, comments, blanks", () => {
       "  SPACED  =  trimmed  ",
     ].join("\n")
   );
-  assert.equal(parsed.FORWARD_GMAIL, "hazzimasood@gmail.com");
+  assert.equal(parsed.FORWARD_GMAIL, "your-otp-inbox@gmail.com");
   assert.equal(parsed.SURFSHARK_PASS, "p@ss=word");
   assert.equal(parsed.SINGLE, "quoted value");
   assert.equal(parsed.EMPTY, "");

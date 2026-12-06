@@ -21,6 +21,7 @@ process.env.CREATE_GAP_MIN_MS = "5";
 process.env.CREATE_GAP_MAX_MS = "10";
 process.env.CREATOR_RESULTS_FILE = path.join(tmpDir, "results.json");
 process.env.OVPN_DIR = path.join(tmpDir, "ovpn"); // empty — no real VPN
+process.env.CREATOR_GMAIL = "your-creation@gmail.com"; // the creation Gmail every account signs up with
 // A sample email.txt for the getStatus/emailList tests.
 const emailListFile = path.join(tmpDir, "email.txt");
 fs.writeFileSync(
@@ -52,7 +53,7 @@ function createdRow(gmail, vpnLocation, signupGmail) {
   };
 }
 
-const CREATOR_GMAIL = "hanzlahorror@gmail.com";
+const CREATOR_GMAIL = "your-creation@gmail.com";
 
 test("getStatus reports the email.txt list and the OTP inbox", () => {
   // Runs before any batch: the results file is still empty, so all
@@ -71,11 +72,20 @@ test("getStatus reports the email.txt list and the OTP inbox", () => {
   });
   assert.deepEqual(status.gmailConnected, { creator: false, otp: false });
   assert.equal(typeof status.otpInbox, "string", "otpInbox is always a string");
-  assert.equal(status.creatorGmail, CREATOR_GMAIL, "the creation Gmail defaults to hanzlahorror@gmail.com");
-  assert.ok(!("gmailVariants" in status), "no variants pool in status — the creation Gmail IS the signup identity");
-  process.env.FORWARD_GMAIL = "hazzimasood@gmail.com";
+  assert.equal(status.creatorGmail, CREATOR_GMAIL, "the creation Gmail comes from CREATOR_GMAIL");
+  assert.equal(runner.creatorGmail(), CREATOR_GMAIL, "creatorGmail() reads CREATOR_GMAIL");
+  const savedGmail = process.env.CREATOR_GMAIL;
+  delete process.env.CREATOR_GMAIL;
   try {
-    assert.equal(runner.getStatus().otpInbox, "hazzimasood@gmail.com", "FORWARD_GMAIL is the OTP inbox address");
+    assert.equal(runner.creatorGmail(), "", "no CREATOR_GMAIL means no default creation Gmail");
+    assert.equal(runner.getStatus().creatorGmail, "", "status reports an empty creation Gmail when unset");
+  } finally {
+    if (savedGmail !== undefined) process.env.CREATOR_GMAIL = savedGmail;
+  }
+  assert.ok(!("gmailVariants" in status), "no variants pool in status — the creation Gmail IS the signup identity");
+  process.env.FORWARD_GMAIL = "your-otp-inbox@gmail.com";
+  try {
+    assert.equal(runner.getStatus().otpInbox, "your-otp-inbox@gmail.com", "FORWARD_GMAIL is the OTP inbox address");
   } finally {
     delete process.env.FORWARD_GMAIL;
   }
@@ -84,7 +94,8 @@ test("getStatus reports the email.txt list and the OTP inbox", () => {
     assert.equal(runner.getStatus().creatorGmail, "other-creator@gmail.com", "CREATOR_GMAIL overrides the creation Gmail");
     assert.equal(runner.creatorGmail(), "other-creator@gmail.com");
   } finally {
-    delete process.env.CREATOR_GMAIL;
+    // Restore the file-level value — later tests start runs with it.
+    process.env.CREATOR_GMAIL = CREATOR_GMAIL;
   }
 });
 
@@ -186,6 +197,25 @@ test("start returns false for an empty mail list", () => {
   assert.equal(runner.start({ emails: [] }), false);
   assert.equal(runner.start({ emails: "not-an-array" }), false);
   assert.equal(runner.running, false);
+});
+
+test("start refuses to run without CREATOR_GMAIL — there is no default creation Gmail", () => {
+  const savedGmail = process.env.CREATOR_GMAIL;
+  delete process.env.CREATOR_GMAIL;
+  try {
+    const runner = new Runner({
+      createFn: async () => ({}),
+      vpnFactory: () => ({ locations: () => [], disconnect: async () => {} }),
+    });
+    assert.equal(runner.start({ emails: [MAIL1] }), false, "no run starts without a creation Gmail");
+    assert.equal(runner.running, false);
+    assert.ok(
+      runner.logLines.some((l) => /CREATOR_GMAIL is not set/.test(l.msg)),
+      "the refusal is logged with a clear message"
+    );
+  } finally {
+    if (savedGmail !== undefined) process.env.CREATOR_GMAIL = savedGmail;
+  }
 });
 
 test("a run shares one failed-locations set across accounts", async () => {
@@ -466,7 +496,7 @@ test("stop during the gap ends the run within ~1s", async () => {
 });
 
 test("getStatus returns the full log, not just the last 80 lines", async () => {
-  // 2026-12-01 "sare logs print": a 10-account run's early lines
+  // 2026-12-01 "print every log line": a 10-account run's early lines
   // disappeared from the webpage (slice(-80)).
   const runner = new Runner({
     createFn: async () => ({}),
