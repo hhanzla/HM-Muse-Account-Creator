@@ -15,20 +15,11 @@
  * No browser: a tiny in-memory fake page implements the Playwright
  * locator subset creator.js uses (locator/count/nth/first/innerText/
  * getAttribute/click/fill/press, plus evaluate for the page inventory).
- * createAccount is driven with a stubbed `rebrowser-playwright`
+ * createAccount is driven with a stubbed `playwright`
  * module (Module._load interception — the package is not installed
- * in this VM, and the stub works with or without it). The v2
- * fingerprint store points at a temp file (CREATOR_FINGERPRINTS_FILE)
- * so the tests never touch the real data/fingerprints.json.
+ * in this VM, and the stub works with or without it).
  */
 "use strict";
-
-const fs = require("fs");
-const os = require("os");
-const path = require("path");
-
-const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "creator-stealth-"));
-process.env.CREATOR_FINGERPRINTS_FILE = path.join(tmpDir, "fingerprints.json");
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -37,7 +28,6 @@ const { EventEmitter } = require("node:events");
 const {
   createAccount,
   bypassWaitlist,
-  pickExpectedLocationId,
   openSettings,
   changeEmail,
   removeOldMail,
@@ -49,10 +39,6 @@ const {
   FIRST_NAMES,
   LAST_NAMES,
   MONTH_NAMES,
-  MONTH_NAMES_BY_LANG,
-  monthOptionIndex,
-  numericOptionIndex,
-  positionalNumericIndex,
   submitFormForInput,
   waitForCodeInput,
   waitForProfileAdvance,
@@ -98,13 +84,6 @@ class FakeEl {
     // completing.
     this.visible = true;
     this.enabled = true;
-    // <select> options as child <option> elements, so locators like
-    // select.locator("option") see them — real Playwright does.
-    if (this.tag === "select") {
-      for (const v of this.options) {
-        this.append(new FakeEl({ tag: "option", attrs: { value: v }, text: v }));
-      }
-    }
   }
   get tagName() {
     return this.tag.toUpperCase();
@@ -136,19 +115,10 @@ class FakeEl {
   fill(v) {
     this.value = v;
   }
-  // Playwright's selectOption matches by value or label, or by
-  // { index }; the fake only knows the option values it was built
-  // with, and throws when the value is not among them — like the
-  // real one.
+  // Playwright's selectOption matches by value or label; the fake
+  // only knows the option values it was built with, and throws when
+  // the value is not among them — like the real one.
   selectOption(v) {
-    if (v && typeof v === "object" && typeof v.index === "number") {
-      if (v.index < 0 || v.index >= this.options.length) {
-        throw new Error("No option at index: " + v.index);
-      }
-      this.selectedValue = this.options[v.index];
-      this.value = this.options[v.index];
-      return;
-    }
     const val = typeof v === "string" ? v : (v && (v.value ?? v.label)) || "";
     if (this.options.length && !this.options.includes(val)) {
       throw new Error("No option with value or label: " + val);
@@ -795,7 +765,7 @@ test("waitForStableEmailInput: an input that vanishes before the second probe is
 
 // ---------- OTP cutoff: captured BEFORE the submit ----------
 
-// Stub the `rebrowser-playwright` module createAccount requires lazily, so the
+// Stub the `playwright` module createAccount requires lazily, so the
 // whole signup flow runs against the fake page. Works whether or not
 // the real package is installed (it is not, in this VM).
 // `browser` is an optional fake Browser (see FakeBrowser) — the
@@ -814,7 +784,7 @@ function stubPlaywright(page, browser) {
   };
   const origLoad = Module._load;
   Module._load = function (request, parent, isMain) {
-    if (request === "rebrowser-playwright" || request === "playwright") return { chromium: fakeChromium };
+    if (request === "playwright") return { chromium: fakeChromium };
     return origLoad.call(this, request, parent, isMain);
   };
   return () => {
@@ -930,108 +900,6 @@ test("createAccount: a code sent at submit time is picked (cutoff is before the 
     assert.equal(seen[0].inbox, "creator", "the signup OTP comes from the creation Gmail's own inbox");
     assert.equal(seen[0].address, "hanzlahorror@gmail.com", "the signup OTP search is to:<the Gmail used for this signup>");
     assert.ok(page.waitedStates.includes("networkidle"), "page settled (network idle) before the form was touched");
-  } finally {
-    restore();
-  }
-});
-
-test("createAccount: direct domain signup signs up with the domain mail, reads the OTP from the OTP inbox, and skips the mail change + removal", async () => {
-  // EXPERIMENT (2026-12-06): directDomain: true signs the account
-  // up with its own domain mail instead of the creation Gmail.
-  // The signup code is sent to that mail, which forwards to the
-  // OTP inbox — so the provider is asked with inbox "otp", not
-  // "creator". After the chat loads the mail change and the
-  // removal are skipped entirely: the row is "created" on the
-  // domain mail, and Settings is never clicked (no change/remove
-  // was ever attempted).
-  const flow = signupFlow();
-  const seen = [];
-  const provider = recordingProvider(seen, () => ({
-    code: "399912",
-    dateMs: flow.sentAt() + 50,
-    from: "notification@email.meta.com",
-    subject: "Use code 399912 to log in",
-  }));
-  const restore = stubPlaywright(flow.page);
-  try {
-    const logs = [];
-    const row = await createAccount({
-      ...SIGNUP_OPTS,
-      gmail: "muse9xxxx@devlink.bond",
-      directDomain: true,
-      onLog: (m) => logs.push(m),
-      otpProvider: provider,
-    });
-    assert.equal(row.status, "created", "direct signup ends done — no mail change pending");
-    assert.equal(row.gmail, "muse9xxxx@devlink.bond", "the account keeps its own domain mail");
-    assert.equal(row.domainMail, "muse9xxxx@devlink.bond");
-    assert.equal(row.signupGmail, "muse9xxxx@devlink.bond", "the signup mail is recorded on the row");
-    assert.ok(row.createdAt, "createdAt recorded — the code was accepted");
-    assert.equal(seen.length, 1, "OTP fetched once — no second fetch for a mail change");
-    assert.equal(seen[0].inbox, "otp", "the signup OTP comes from the OTP inbox in direct mode");
-    assert.equal(seen[0].address, "muse9xxxx@devlink.bond", "the signup OTP search is to:<the domain mail>");
-    assert.ok(logs.some((m) => /Direct domain signup — the account is already on its own domain mail/.test(m)), "the skip was logged");
-    assert.equal(flow.settings().clicked, 0, "Settings was never clicked — no change/remove attempted");
-  } finally {
-    restore();
-  }
-});
-
-test("createAccount: direct domain signup already logged in is done at once — no change, no removal retry, no OTP", async () => {
-  // The domain mail already has an account and is logged in: the
-  // chat loads at open. In direct mode the account is already on
-  // its own domain mail, so the row is "created" at once — the
-  // removal retry is never reached and no OTP is fetched.
-  const { page, root } = loginPage();
-  const settings = landOnChat(page, root);
-  const logs = [];
-  let otpCalls = 0;
-  const provider = async () => {
-    otpCalls++;
-    throw new Error("OTP must not be fetched for an already-logged-in account");
-  };
-  const restore = stubPlaywright(page);
-  try {
-    const row = await createAccount({
-      ...SIGNUP_OPTS,
-      gmail: "muse9xxxx@devlink.bond",
-      directDomain: true,
-      onLog: (m) => logs.push(m),
-      otpProvider: provider,
-    });
-    assert.equal(row.status, "created", "already on its own domain mail — done");
-    assert.equal(row.gmail, "muse9xxxx@devlink.bond");
-    assert.equal(row.createdAt, null, "no createdAt — no new account was created");
-    assert.ok(row.accessedAt, "accessedAt recorded");
-    assert.equal(row.error, "");
-    assert.equal(settings.clicked, 0, "Settings was never clicked — no removal retry");
-    assert.equal(otpCalls, 0, "no OTP fetched — the signup never started");
-    assert.ok(logs.some((m) => /direct domain signup: the account is already on its own domain mail/.test(m)), "the direct already-logged-in path was logged");
-  } finally {
-    restore();
-  }
-});
-
-test("createAccount: directDomain: false behaves exactly like the default — signup OTP from the creation Gmail's inbox", async () => {
-  // The flag defaults off: an explicit false must not change
-  // anything — the signup OTP still comes from the creation
-  // Gmail's inbox and the account ends on the creation Gmail.
-  const { page, sentAt } = signupFlow();
-  const seen = [];
-  const provider = recordingProvider(seen, () => ({
-    code: "399912",
-    dateMs: sentAt() + 50,
-    from: "notification@email.meta.com",
-    subject: "Use code 399912 to log in",
-  }));
-  const restore = stubPlaywright(page);
-  try {
-    const row = await createAccount({ ...SIGNUP_OPTS, directDomain: false, otpProvider: provider });
-    assert.equal(row.status, "created_needs_email_change");
-    assert.equal(row.gmail, "hanzlahorror@gmail.com", "the account stays on the creation Gmail");
-    assert.equal(seen.length, 1, "OTP fetched once");
-    assert.equal(seen[0].inbox, "creator", "the signup OTP comes from the creation Gmail's own inbox");
-    assert.equal(seen[0].address, "hanzlahorror@gmail.com");
   } finally {
     restore();
   }
@@ -1296,39 +1164,31 @@ test("createAccount: a page still loading at open time is held before the submit
 
 // ---------- headed mode ----------
 
-test("launchOptions: v2 is always headed real Chrome; watch mode only adds slowMo", async () => {
+test("launchOptions: headed gives a visible browser with slowMo; headless has no slowMo", async () => {
   const prev = process.env.CREATOR_HEADED;
   delete process.env.CREATOR_HEADED;
   try {
     const headed = launchOptions({ headed: true });
-    assert.equal(headed.headless, false, "watch mode is headed");
-    assert.equal(headed.channel, "chrome", "real installed Chrome, not bundled Chromium");
+    assert.equal(headed.headless, false);
     assert.equal(headed.slowMo, HEADED_SLOW_MO_MS);
-    assert.ok(!headed.args.includes("--disable-gpu"), "no --disable-gpu: SwiftShader would give the stealth away");
-    assert.ok(headed.args.includes("--disable-blink-features=AutomationControlled"));
-    // No flag and no env: STILL headed (v2 never runs headless) —
-    // just at full speed, closing at once on failure.
+    const headless = launchOptions({ headed: false });
+    assert.equal(headless.headless, true);
+    assert.equal("slowMo" in headless, false, "headless runs stay exactly as fast as before");
     const def = launchOptions({});
-    assert.equal(def.headless, false, "v2 is always headed, even without the flag");
-    assert.equal(def.channel, "chrome");
-    assert.equal("slowMo" in def, false, "no watch mode = full speed");
-    const explicitFalse = launchOptions({ headed: false });
-    assert.equal(explicitFalse.headless, false, "an explicit false only turns off watch mode, never headless");
-    assert.equal("slowMo" in explicitFalse, false);
+    assert.equal(def.headless, true, "env unset + no flag = headless");
   } finally {
     if (prev === undefined) delete process.env.CREATOR_HEADED;
     else process.env.CREATOR_HEADED = prev;
   }
 });
 
-test("launchOptions: CREATOR_HEADED=1 is the env fallback for watch mode when no flag is passed", async () => {
+test("launchOptions: CREATOR_HEADED=1 is the env fallback when no flag is passed", async () => {
   const prev = process.env.CREATOR_HEADED;
   process.env.CREATOR_HEADED = "1";
   try {
-    assert.equal(launchOptions({}).headless, false, "v2 is always headed");
-    assert.equal(launchOptions({}).slowMo, HEADED_SLOW_MO_MS, "env opts into watch mode");
-    assert.equal(launchOptions().slowMo, HEADED_SLOW_MO_MS);
-    assert.equal("slowMo" in launchOptions({ headed: false }), false, "an explicit false wins over env for watch mode");
+    assert.equal(launchOptions({}).headless, false);
+    assert.equal(launchOptions().headless, false);
+    assert.equal(launchOptions({ headed: false }).headless, true, "an explicit false wins over env");
     assert.equal(isHeadedEnv(), true);
   } finally {
     if (prev === undefined) delete process.env.CREATOR_HEADED;
@@ -1438,40 +1298,6 @@ test("createAccount in headed mode: a Stop pressed during the leave-open hold ab
   }
 });
 
-test("createAccount v2: when the stealth context cannot be injected, it falls back to a plain context and says so", async () => {
-  // The fake browser has no setExtraHTTPHeaders/addInitScript, so
-  // the real injector throws — the account must still run (and the
-  // fallback must be visible in the log, not silent).
-  const { page, email } = loginPage();
-  email.fill = () => {}; // the value never sticks — fails before any submit
-  const browser = new FakeBrowser(page);
-  browser.disconnect();
-  const logs = [];
-  const restore = stubPlaywright(page, browser);
-  try {
-    await assert.rejects(
-      () =>
-        createAccount({
-          ...SIGNUP_OPTS,
-          onLog: (m) => logs.push(m),
-          otpProvider: async () => {
-            throw new Error("must not be called");
-          },
-        }),
-      (err) => {
-        assert.match(err.message, /would not stay in the field/);
-        return true;
-      }
-    );
-    assert.ok(
-      logs.some((m) => /Stealth context failed/.test(m)),
-      "the fallback is logged: " + JSON.stringify(logs)
-    );
-  } finally {
-    restore();
-  }
-});
-
 test("HEADED_LEAVE_OPEN_TIMEOUT_MS is 5 minutes", () => {
   assert.equal(HEADED_LEAVE_OPEN_TIMEOUT_MS, 5 * 60 * 1000);
 });
@@ -1572,59 +1398,39 @@ function ageOf(dob, nowMs = Date.now()) {
   return age;
 }
 
-function profileFormEl({ dobKind = "selects", monthOptions = null, spanish = false } = {}) {
+function profileFormEl({ dobKind = "selects", monthOptions = null } = {}) {
   const form = new FakeEl({ tag: "form" });
-  // The Spanish form (live 6 Dec 2026: a signup over a Spanish VPN
-  // exit rendered the whole page in Spanish): the name fields are
-  // Nombre / Apellido — no English label, name or autocomplete —
-  // and the DOB selects are Día, Mes, Año in THAT order with no
-  // name/id/aria-label, each with a placeholder first ("Día",
-  // "Mes", "Año") and the month names in Spanish.
   const first = form.append(
-    new FakeEl({ tag: "input", attrs: spanish
-      ? { type: "text" }
-      : { name: "firstName", placeholder: "First name", autocomplete: "given-name" } })
+    new FakeEl({ tag: "input", attrs: { name: "firstName", placeholder: "First name", autocomplete: "given-name" } })
   );
   const last = form.append(
-    new FakeEl({ tag: "input", attrs: spanish
-      ? { type: "text" }
-      : { name: "lastName", placeholder: "Last name", autocomplete: "family-name" } })
+    new FakeEl({ tag: "input", attrs: { name: "lastName", placeholder: "Last name", autocomplete: "family-name" } })
   );
   let month, day, year;
   if (dobKind === "selects") {
     const years = [];
     for (let y = 1960; y <= 2008; y++) years.push(String(y));
-    month = new FakeEl({
-      tag: "select",
-      attrs: spanish ? {} : { name: "birthMonth" },
-      options: spanish
-        ? ["Mes", "enero", "febrero", "marzo", "abril", "mayo", "junio",
-           "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
-        : (monthOptions || ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"]),
-    });
-    day = new FakeEl({
-      tag: "select",
-      attrs: spanish ? {} : { name: "birthDay" },
-      options: spanish
-        ? ["Día", ...Array.from({ length: 31 }, (_, i) => String(i + 1))]
-        : Array.from({ length: 31 }, (_, i) => String(i + 1)),
-    });
-    year = new FakeEl({
-      tag: "select",
-      attrs: spanish ? {} : { name: "birthYear" },
-      options: spanish ? ["Año", ...years] : years,
-    });
-    // Spanish page order is Día, Mes, Año — English is month, day,
-    // year. A positional [month, day, year] guess would swap month
-    // and day on the Spanish page.
-    if (spanish) { form.append(day); form.append(month); form.append(year); }
-    else { form.append(month); form.append(day); form.append(year); }
+    month = form.append(
+      new FakeEl({
+        tag: "select",
+        attrs: { name: "birthMonth" },
+        options: monthOptions || ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"],
+      })
+    );
+    day = form.append(
+      new FakeEl({
+        tag: "select",
+        attrs: { name: "birthDay" },
+        options: Array.from({ length: 31 }, (_, i) => String(i + 1)),
+      })
+    );
+    year = form.append(new FakeEl({ tag: "select", attrs: { name: "birthYear" }, options: years }));
   } else {
     month = form.append(new FakeEl({ tag: "input", attrs: { name: "birthMonth", placeholder: "Month" } }));
     day = form.append(new FakeEl({ tag: "input", attrs: { name: "birthDay", placeholder: "Day" } }));
     year = form.append(new FakeEl({ tag: "input", attrs: { name: "birthYear", placeholder: "Year" } }));
   }
-  const cont = form.append(new FakeEl({ tag: "button", attrs: { type: "submit" }, text: spanish ? "Confirmar" : "Continue" }));
+  const cont = form.append(new FakeEl({ tag: "button", attrs: { type: "submit" }, text: "Continue" }));
   return { form, first, last, month, day, year, cont };
 }
 
@@ -1727,72 +1533,6 @@ test("fillProfileForm: a month dropdown with month-name options falls back to th
   const got = await fillProfileForm({ page, onLog: () => {}, isStopped: () => false });
   assert.equal(prof.month.selectedValue, MONTH_NAMES[got.dob.month - 1]);
   assert.equal(prof.cont.clicked, 1);
-});
-
-// The live 6 Dec 2026 failure: a signup over a Spanish VPN exit
-// rendered the whole form in Spanish (Nombre / Apellido, Día, Mes,
-// Año, month "diciembre") and the script filled NOTHING — the
-// name fields matched no English label and the month matched no
-// English name. The name must still land (first two text inputs,
-// in DOM order) and the DOB must still land (month by index, day
-// and year by value), with the Día/Mes/Año order NOT swapping
-// month and day.
-test("fillProfileForm: a Spanish-rendered form still fills name + DOB (position + index)", async () => {
-  const root = new FakeEl({ tag: "div" });
-  const prof = profileFormEl({ spanish: true });
-  root.append(prof.form);
-  const page = new FakePage(root, { url: "https://muse.ai/", bodyText: PROFILE_TEXT });
-  const got = await fillProfileForm({ page, onLog: () => {}, isStopped: () => false });
-  // Names: the first two text inputs, in DOM order — Nombre then
-  // Apellido — even though neither carries an English label.
-  assert.ok(FIRST_NAMES.includes(got.firstName));
-  assert.ok(LAST_NAMES.includes(got.lastName));
-  assert.equal(prof.first.value, got.firstName, "first name landed in the first text input");
-  assert.equal(prof.last.value, got.lastName, "last name landed in the second text input");
-  // DOB: the month select is the SECOND select on the Spanish page
-  // (Día first), and its options are Spanish names — the month
-  // lands by index, not by an English name match.
-  assert.equal(prof.month.selectedValue, MONTH_NAMES_BY_LANG[got.dob.month - 1][1],
-    "month landed on its Spanish name (month " + got.dob.month + ")");
-  assert.equal(prof.day.selectedValue, String(got.dob.day), "day landed");
-  assert.equal(prof.year.selectedValue, String(got.dob.year), "year landed");
-  assert.equal(prof.cont.clicked, 1, "the form's Confirmar was submitted");
-  const age = ageOf(got.dob);
-  assert.ok(age >= 18 && age <= 45, "filled DOB is 18–45 (age " + age + ")");
-});
-
-test("monthOptionIndex: Spanish / German / French month names resolve to the right index", () => {
-  // Options as a Spanish page renders them: placeholder + names.
-  const spanish = ["Mes", "enero", "febrero", "marzo", "abril", "mayo", "junio",
-    "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
-    .map((t) => ({ value: t, text: t }));
-  assert.equal(monthOptionIndex(spanish, 1), 1, "enero = January");
-  assert.equal(monthOptionIndex(spanish, 12), 12, "diciembre = December");
-  assert.equal(monthOptionIndex(spanish, 6), 6, "junio = June");
-  const german = ["Januar", "Februar", "März", "April", "Mai", "Juni",
-    "Juli", "August", "September", "Oktober", "November", "Dezember"]
-    .map((t) => ({ value: t, text: t }));
-  assert.equal(monthOptionIndex(german, 3), 2, "März = March (diacritic)");
-  assert.equal(monthOptionIndex(german, 12), 11, "Dezember = December");
-  // A list of 12 unknown month names in order still resolves by
-  // position alone.
-  const unknown = Array.from({ length: 12 }, (_, i) => ({ value: "m" + (i + 1), text: "m" + (i + 1) }));
-  assert.equal(monthOptionIndex(unknown, 1), 0, "first of 12 = January");
-  assert.equal(monthOptionIndex(unknown, 12), 11, "twelfth of 12 = December");
-  // Numeric values resolve by value.
-  const numeric = Array.from({ length: 12 }, (_, i) => ({ value: String(i + 1), text: String(i + 1) }));
-  assert.equal(monthOptionIndex(numeric, 9), 8, "value 9 = September");
-  // Not a month list at all: -1.
-  assert.equal(monthOptionIndex([{ value: "x", text: "x" }], 5), -1);
-});
-
-test("positionalNumericIndex: day options with a placeholder resolve by position", () => {
-  const days = ["Día", ...Array.from({ length: 31 }, (_, i) => String(i + 1))]
-    .map((t) => ({ value: t, text: t }));
-  assert.equal(positionalNumericIndex(days, 1, 31), 1, "day 1 is the first real option");
-  assert.equal(positionalNumericIndex(days, 31, 31), 31, "day 31 is the last option");
-  assert.equal(numericOptionIndex(days, 15), 15, "day 15 matches by value");
-  assert.equal(numericOptionIndex([{ value: "x", text: "x" }], 15), -1, "no match: -1");
 });
 
 test("fillProfileForm: text-input DOB fallback fills month/day/year inputs", async () => {
@@ -5459,63 +5199,4 @@ test("createAccount in headed mode: a Stop pressed during the Settings hold stil
     if (pending) await pending.catch(() => {});
     restore();
   }
-});
-
-test("pickExpectedLocationId: signup location wins, then the working bypass location, then the first list location", () => {
-  const us = { id: "us-nyc" };
-  const de = { id: "de-ber" };
-  assert.equal(
-    pickExpectedLocationId({ signupLocation: de, preferredLocation: us, vpnLocations: [us] }),
-    "de-ber",
-    "the signup city is the one the browser opens over"
-  );
-  assert.equal(pickExpectedLocationId({ preferredLocation: us, vpnLocations: [us] }), "us-nyc");
-  assert.equal(pickExpectedLocationId({ vpnLocations: [us] }), "us-nyc");
-  assert.equal(pickExpectedLocationId({ signupLocation: "fr-par" }), "fr-par", "a plain id string works too");
-  assert.equal(pickExpectedLocationId({ preferredLocation: "ca-tor" }), "ca-tor");
-  assert.equal(pickExpectedLocationId({}), "");
-  assert.equal(pickExpectedLocationId(), "");
-});
-
-test("createAccount: with a signup VPN connected, the startup does NOT disconnect it; without one it does", async () => {
-  // IP rotation (2026-12-06): the runner connects the signup tunnel
-  // before the engine starts — the engine must leave it alone. The
-  // old VPN-off startup disconnects once.
-  const runOnce = async ({ signupLocation }) => {
-    const { page, sentAt } = signupFlow();
-    const provider = recordingProvider([], () => ({
-      code: "399912",
-      dateMs: sentAt() + 50,
-      from: "notification@email.meta.com",
-      subject: "Use code 399912 to log in",
-    }));
-    const restore = stubPlaywright(page);
-    try {
-      let disconnects = 0;
-      const vpn = {
-        disconnect: async () => { disconnects++; },
-        connect: async () => { throw new Error("the engine must not connect — the runner already did"); },
-      };
-      const logs = [];
-      const row = await createAccount({
-        ...SIGNUP_OPTS,
-        vpn,
-        signupLocation,
-        onLog: (m) => logs.push(m),
-        otpProvider: provider,
-      });
-      assert.equal(row.status, "created_needs_email_change", "the signup still completes");
-      return { disconnects, logs };
-    } finally {
-      restore();
-    }
-  };
-
-  const off = await runOnce({ signupLocation: null });
-  assert.equal(off.disconnects, 1, "VPN-off startup disconnects the tunnel");
-  assert.ok(off.logs.some((m) => /VPN off — starting signup with VPN off/.test(m)));
-
-  const on = await runOnce({ signupLocation: { id: "de-ber", label: "DE BER" } });
-  assert.equal(on.disconnects, 0, "a connected signup tunnel is left alone");
-  assert.ok(on.logs.some((m) => /Signup VPN connected \(de-ber\) — signing up over VPN/.test(m)));
 });

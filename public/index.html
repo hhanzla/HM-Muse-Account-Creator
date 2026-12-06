@@ -194,10 +194,6 @@
             <label><input type="checkbox" id="headed"> Show browser window</label>
           </div>
           <p class="note">Watch the browser work. On failure, the window stays open — close it to continue.</p>
-          <div class="checkrow" style="margin-top:12px">
-            <label><input type="checkbox" id="direct-domain"> Sign up with the domain mail directly</label>
-          </div>
-          <p class="note">Experimental: skips the mail change — the account keeps its own domain mail. The signup code is read from the OTP inbox.</p>
           <div class="btnrow">
             <button id="start" class="primary">Start</button>
             <button class="danger" id="stop" disabled>Stop</button>
@@ -247,7 +243,6 @@
 const $ = (id) => document.getElementById(id);
 const logEl = $("log"), formErr = $("form-err");
 let lastLogCount = 0;
-let directInit = false; // the toggle starts from the server default (.env), once — never clobber a tick mid-run
 
 function fmtTime(iso) {
   try { return new Date(iso).toLocaleString(); } catch { return iso || ""; }
@@ -258,12 +253,6 @@ async function fetchStatus() {
     const r = await fetch("/api/status");
     const s = await r.json();
     $("run-state").textContent = s.running ? "Running" : "Idle";
-    // The direct-signup toggle starts from the server's setting
-    // (.env flag, or the last run's toggle) — once, on first load.
-    if (!directInit && typeof s.directDomain === "boolean") {
-      directInit = true;
-      $("direct-domain").checked = s.directDomain;
-    }
     $("run-current").textContent = s.current ? ("Account " + s.current.index + "/" + s.current.total) : "";
     $("side-run-text").textContent = s.running ? "Running" : "Idle";
     $("side-run").classList.toggle("running", !!s.running);
@@ -330,7 +319,7 @@ $("start").addEventListener("click", async () => {
   const gapMaxSec = Math.max(0, parseInt($("gap-max").value || "0", 10) || 0);
   const r = await fetch("/api/start", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ countries, gapMinSec, gapMaxSec, headed: $("headed").checked, directDomain: $("direct-domain").checked }),
+    body: JSON.stringify({ countries, gapMinSec, gapMaxSec, headed: $("headed").checked }),
   });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) formErr.textContent = d.error || "Could not start.";
