@@ -15,11 +15,20 @@
  * No browser: a tiny in-memory fake page implements the Playwright
  * locator subset creator.js uses (locator/count/nth/first/innerText/
  * getAttribute/click/fill/press, plus evaluate for the page inventory).
- * createAccount is driven with a stubbed `playwright`
+ * createAccount is driven with a stubbed `rebrowser-playwright`
  * module (Module._load interception — the package is not installed
- * in this VM, and the stub works with or without it).
+ * in this VM, and the stub works with or without it). The v2
+ * fingerprint store points at a temp file (CREATOR_FINGERPRINTS_FILE)
+ * so the tests never touch the real data/fingerprints.json.
  */
 "use strict";
+
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "creator-stealth-"));
+process.env.CREATOR_FINGERPRINTS_FILE = path.join(tmpDir, "fingerprints.json");
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -765,7 +774,7 @@ test("waitForStableEmailInput: an input that vanishes before the second probe is
 
 // ---------- OTP cutoff: captured BEFORE the submit ----------
 
-// Stub the `playwright` module createAccount requires lazily, so the
+// Stub the `rebrowser-playwright` module createAccount requires lazily, so the
 // whole signup flow runs against the fake page. Works whether or not
 // the real package is installed (it is not, in this VM).
 // `browser` is an optional fake Browser (see FakeBrowser) — the
@@ -784,7 +793,7 @@ function stubPlaywright(page, browser) {
   };
   const origLoad = Module._load;
   Module._load = function (request, parent, isMain) {
-    if (request === "playwright") return { chromium: fakeChromium };
+    if (request === "rebrowser-playwright" || request === "playwright") return { chromium: fakeChromium };
     return origLoad.call(this, request, parent, isMain);
   };
   return () => {
@@ -1164,31 +1173,39 @@ test("createAccount: a page still loading at open time is held before the submit
 
 // ---------- headed mode ----------
 
-test("launchOptions: headed gives a visible browser with slowMo; headless has no slowMo", async () => {
+test("launchOptions: v2 is always headed real Chrome; watch mode only adds slowMo", async () => {
   const prev = process.env.CREATOR_HEADED;
   delete process.env.CREATOR_HEADED;
   try {
     const headed = launchOptions({ headed: true });
-    assert.equal(headed.headless, false);
+    assert.equal(headed.headless, false, "watch mode is headed");
+    assert.equal(headed.channel, "chrome", "real installed Chrome, not bundled Chromium");
     assert.equal(headed.slowMo, HEADED_SLOW_MO_MS);
-    const headless = launchOptions({ headed: false });
-    assert.equal(headless.headless, true);
-    assert.equal("slowMo" in headless, false, "headless runs stay exactly as fast as before");
+    assert.ok(!headed.args.includes("--disable-gpu"), "no --disable-gpu: SwiftShader would give the stealth away");
+    assert.ok(headed.args.includes("--disable-blink-features=AutomationControlled"));
+    // No flag and no env: STILL headed (v2 never runs headless) —
+    // just at full speed, closing at once on failure.
     const def = launchOptions({});
-    assert.equal(def.headless, true, "env unset + no flag = headless");
+    assert.equal(def.headless, false, "v2 is always headed, even without the flag");
+    assert.equal(def.channel, "chrome");
+    assert.equal("slowMo" in def, false, "no watch mode = full speed");
+    const explicitFalse = launchOptions({ headed: false });
+    assert.equal(explicitFalse.headless, false, "an explicit false only turns off watch mode, never headless");
+    assert.equal("slowMo" in explicitFalse, false);
   } finally {
     if (prev === undefined) delete process.env.CREATOR_HEADED;
     else process.env.CREATOR_HEADED = prev;
   }
 });
 
-test("launchOptions: CREATOR_HEADED=1 is the env fallback when no flag is passed", async () => {
+test("launchOptions: CREATOR_HEADED=1 is the env fallback for watch mode when no flag is passed", async () => {
   const prev = process.env.CREATOR_HEADED;
   process.env.CREATOR_HEADED = "1";
   try {
-    assert.equal(launchOptions({}).headless, false);
-    assert.equal(launchOptions().headless, false);
-    assert.equal(launchOptions({ headed: false }).headless, true, "an explicit false wins over env");
+    assert.equal(launchOptions({}).headless, false, "v2 is always headed");
+    assert.equal(launchOptions({}).slowMo, HEADED_SLOW_MO_MS, "env opts into watch mode");
+    assert.equal(launchOptions().slowMo, HEADED_SLOW_MO_MS);
+    assert.equal("slowMo" in launchOptions({ headed: false }), false, "an explicit false wins over env for watch mode");
     assert.equal(isHeadedEnv(), true);
   } finally {
     if (prev === undefined) delete process.env.CREATOR_HEADED;
@@ -1293,6 +1310,40 @@ test("createAccount in headed mode: a Stop pressed during the leave-open hold ab
     );
     assert.ok(Date.now() - started < 3000, "the hold aborted promptly on Stop instead of waiting 5 minutes");
     assert.equal(browser.closed, 1, "browser closed after the stopped hold");
+  } finally {
+    restore();
+  }
+});
+
+test("createAccount v2: when the stealth context cannot be injected, it falls back to a plain context and says so", async () => {
+  // The fake browser has no setExtraHTTPHeaders/addInitScript, so
+  // the real injector throws — the account must still run (and the
+  // fallback must be visible in the log, not silent).
+  const { page, email } = loginPage();
+  email.fill = () => {}; // the value never sticks — fails before any submit
+  const browser = new FakeBrowser(page);
+  browser.disconnect();
+  const logs = [];
+  const restore = stubPlaywright(page, browser);
+  try {
+    await assert.rejects(
+      () =>
+        createAccount({
+          ...SIGNUP_OPTS,
+          onLog: (m) => logs.push(m),
+          otpProvider: async () => {
+            throw new Error("must not be called");
+          },
+        }),
+      (err) => {
+        assert.match(err.message, /would not stay in the field/);
+        return true;
+      }
+    );
+    assert.ok(
+      logs.some((m) => /Stealth context failed/.test(m)),
+      "the fallback is logged: " + JSON.stringify(logs)
+    );
   } finally {
     restore();
   }
