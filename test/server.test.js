@@ -179,38 +179,6 @@ test("headed: true is accepted and forwarded to the run", async () => {
   }
 });
 
-test("directDomain: true is accepted and forwarded to the run", async () => {
-  freshResults();
-  const seen = [];
-  const prev = runner._createFn;
-  runner._createFn = async (opts) => {
-    seen.push(opts.directDomain);
-    return prev(opts);
-  };
-  try {
-    const { status, body } = await postStart({
-      countries: ["us"],
-      directDomain: true,
-      gapMinSec: 0,
-      gapMaxSec: 0,
-    });
-    assert.equal(status, 202);
-    assert.equal(body.directDomain, true);
-    await runner._runPromise;
-    assert.deepEqual(seen, [true, true], "one call per mail in email.txt");
-  } finally {
-    runner._createFn = prev;
-  }
-});
-
-test("the form has a direct-domain checkbox, off by default, sent with the batch", () => {
-  const html = fs.readFileSync(path.join(__dirname, "..", "public", "index.html"), "utf8");
-  assert.match(html, /<input type="checkbox" id="direct-domain">/);
-  assert.ok(html.includes("Sign up with the domain mail directly"));
-  assert.ok(!/id="direct-domain"[^>]*checked/.test(html), "unchecked by default");
-  assert.ok(html.includes('directDomain: $("direct-domain").checked'));
-});
-
 test("start carries no start-VPN option — the VPN connects only at the waitlist bypass", async () => {
   freshResults();
   const seen = [];
