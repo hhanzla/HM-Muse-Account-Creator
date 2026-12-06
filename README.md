@@ -234,10 +234,14 @@ file-level:
   location from a shuffled deck (no repeat until the pool cycles,
   then it reshuffles); a city that fails to connect is skipped for
   the rest of the run, and after 3 failed draws the account signs
-  up VPN-off instead of failing. The fingerprint's timezone/locale
-  follow the signup city. The bypass countries (and the webpage
-  checkboxes) are untouched — they still control the waitlist
-  bypass only.
+  up VPN-off instead of failing. The fingerprint's timezone
+  follows the signup city; the page language is ALWAYS en-US
+  (a Spanish exit IP once rendered the whole signup page in
+  Spanish and the script's English labels matched nothing — the
+  name fields are also filled by position and the DOB by option
+  index as a safety net, so a non-English page still fills).
+  The bypass countries (and the webpage checkboxes) are
+  untouched — they still control the waitlist bypass only.
 
 - **No credentials anywhere in the repo.** `.env`, `email.txt`,
   `config/`, `data/` and `*.ovpn` are gitignored. The Surfshark
