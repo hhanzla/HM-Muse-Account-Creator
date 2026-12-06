@@ -134,7 +134,6 @@ test("every account is created with the same plain creation Gmail, and targets t
   assert.deepEqual(rows.map((r) => r.signupGmail), [CREATOR_GMAIL, CREATOR_GMAIL], "the creation Gmail is recorded on each row");
 });
 
-
 test("a needs-change row is retried with the same creation Gmail — created rows are the only skip", async () => {
   // Fresh results file, pre-seeded: MAIL1 already created (skipped),
   // MAIL2 created_needs_email_change — its account still sits on the
@@ -178,6 +177,7 @@ test("a needs-change row is retried with the same creation Gmail — created row
   assert.equal(rows.filter((r) => r.domainMail === MAIL2).length, 2, "MAIL2 keeps its needs-change row and gains a new row");
   assert.equal(rows.filter((r) => r.domainMail === MAIL1).length, 1, "MAIL1 was never attempted again");
 });
+
 test("start returns false for an empty mail list", () => {
   const runner = new Runner({
     createFn: async () => ({}),
@@ -524,4 +524,168 @@ test("disconnectVpn: drops the tunnel now, and is a no-op without one", async ()
   assert.equal(runner._vpn, null, "the vpn handle is cleared");
   await runner.disconnectVpn(); // no tunnel — no throw, no-op
   assert.equal(disconnected, true, "second call does not disconnect again");
+});
+
+// --- Signup VPN (IP rotation, 2026-12-06) ---
+
+const SIGNUP_POOL = [
+  { id: "de-ber", label: "DE BER", country: "de", file: "ber.ovpn", files: ["ber.ovpn"] },
+  { id: "fr-par", label: "FR PAR", country: "fr", file: "par.ovpn", files: ["par.ovpn"] },
+  { id: "nl-ams", label: "NL AMS", country: "nl", file: "ams.ovpn", files: ["ams.ovpn"] },
+];
+const BYPASS_LOCS = [
+  { id: "us-nyc", label: "US NYC", country: "us", file: "nyc.ovpn", files: ["nyc.ovpn"] },
+];
+
+function signupVpnFactory({ pool = SIGNUP_POOL, failIds = new Set() } = {}) {
+  const connects = [];
+  const vpn = {
+    locations: () => BYPASS_LOCS,
+    signupLocations: () => pool,
+    connect: async (loc) => {
+      connects.push(loc.id);
+      if (failIds.has(loc.id)) throw new Error("tunnel failed for " + loc.id);
+      return loc;
+    },
+    disconnect: async () => {},
+  };
+  vpn.connects = connects;
+  return vpn;
+}
+
+test("signup VPN: each account draws a fresh non-Muse location, no repeat, and the row records it", async () => {
+  process.env.CREATOR_RESULTS_FILE = path.join(tmpDir, "results-signup.json");
+  delete require.cache[require.resolve("../lib/results")];
+  delete require.cache[require.resolve("../lib/runner")];
+  const { Runner: RunnerSignup } = require("../lib/runner");
+  const { loadResults: loadSignup } = require("../lib/results");
+  const vpn = signupVpnFactory();
+  const seen = [];
+  const createFn = async (opts) => {
+    seen.push(opts.signupLocation ? opts.signupLocation.id : null);
+    return { ...createdRow(opts.domainMail, "us-nyc"), signupGmail: opts.gmail };
+  };
+  const runner = new RunnerSignup({ createFn, vpnFactory: () => vpn });
+  assert.equal(runner.start({ emails: [MAIL1, MAIL2, MAIL3], countries: ["us"], gapMinMs: 0, gapMaxMs: 0 }), true);
+  await runner._runPromise;
+  assert.equal(seen.length, 3, "all three accounts ran");
+  assert.equal(new Set(seen).size, 3, "no signup location repeated: " + JSON.stringify(seen));
+  assert.ok(seen.every((id) => ["de-ber", "fr-par", "nl-ams"].includes(id)), "only non-Muse locations drawn");
+  assert.deepEqual(vpn.connects, seen, "one connect per account, in draw order");
+  const rows = loadSignup();
+  assert.deepEqual(rows.map((r) => r.signupVpnLocation), seen, "the row records the signup city");
+  const status = runner.getStatus();
+  assert.equal(status.signupVpn.poolCount, 3, "the pool size is visible in status");
+  assert.equal(status.signupVpn.enabled, true);
+  assert.equal(status.signupVpn.failedCount, 0);
+});
+
+test("signup VPN: an empty pool falls back to VPN-off signup", async () => {
+  process.env.CREATOR_RESULTS_FILE = path.join(tmpDir, "results-signup-empty.json");
+  delete require.cache[require.resolve("../lib/results")];
+  delete require.cache[require.resolve("../lib/runner")];
+  const { Runner: RunnerEmpty } = require("../lib/runner");
+  const { loadResults: loadEmpty } = require("../lib/results");
+  const vpn = signupVpnFactory({ pool: [] });
+  const seen = [];
+  const createFn = async (opts) => {
+    seen.push(opts.signupLocation || null);
+    return { ...createdRow(opts.domainMail, "us-nyc"), signupGmail: opts.gmail };
+  };
+  const runner = new RunnerEmpty({ createFn, vpnFactory: () => vpn });
+  assert.equal(runner.start({ emails: [MAIL1, MAIL2], countries: ["us"], gapMinMs: 0, gapMaxMs: 0 }), true);
+  await runner._runPromise;
+  assert.deepEqual(seen, [null, null], "no signup location — VPN-off, exactly as before");
+  assert.deepEqual(vpn.connects, [], "no tunnel attempted");
+  assert.ok(loadEmpty().every((r) => r.signupVpnLocation === ""), "rows record VPN-off");
+  assert.ok(
+    runner.logLines.some((l) => /no non-Muse \.ovpn files/.test(l.msg)),
+    "the fallback is logged"
+  );
+});
+
+test("signup VPN: a failed connect tries the next location and never hands the failed city out again", async () => {
+  // Drive the connect directly with a fixed (unshuffled) deck so
+  // the draw order is deterministic — the shuffled deck in a real
+  // run would make "de-ber fails first" a matter of luck.
+  process.env.CREATOR_RESULTS_FILE = path.join(tmpDir, "results-signup-fail.json");
+  delete require.cache[require.resolve("../lib/results")];
+  delete require.cache[require.resolve("../lib/runner")];
+  const { Runner: RunnerFail } = require("../lib/runner");
+  const vpn = signupVpnFactory({ failIds: new Set(["de-ber"]) });
+  const runner = new RunnerFail({ createFn: async () => ({}), vpnFactory: () => vpn });
+  runner._signupPool = [...SIGNUP_POOL];
+  runner._signupDeck = [...SIGNUP_POOL]; // fixed order: de-ber first
+  runner._signupFailed = new Set();
+  runner._vpn = vpn;
+  const first = await runner._connectSignupVpn();
+  assert.equal(first && first.id, "fr-par", "the next location was tried after the failure");
+  assert.ok(runner._signupFailed.has("de-ber"), "the failed city is remembered for the run");
+  assert.deepEqual(vpn.connects, ["de-ber", "fr-par"], "one failed attempt, then the next city");
+  const second = await runner._connectSignupVpn();
+  assert.equal(second && second.id, "nl-ams", "the failed city is never handed out again");
+});
+
+test("signup VPN: when every draw fails, the account still signs up VPN-off", async () => {
+  process.env.CREATOR_RESULTS_FILE = path.join(tmpDir, "results-signup-allfail.json");
+  delete require.cache[require.resolve("../lib/results")];
+  delete require.cache[require.resolve("../lib/runner")];
+  const { Runner: RunnerAllFail } = require("../lib/runner");
+  const { loadResults: loadAllFail } = require("../lib/results");
+  const vpn = signupVpnFactory({ failIds: new Set(["de-ber", "fr-par", "nl-ams"]) });
+  const seen = [];
+  const createFn = async (opts) => {
+    seen.push(opts.signupLocation || null);
+    return { ...createdRow(opts.domainMail, "us-nyc"), signupGmail: opts.gmail };
+  };
+  const runner = new RunnerAllFail({ createFn, vpnFactory: () => vpn });
+  assert.equal(runner.start({ emails: [MAIL1], countries: ["us"], gapMinMs: 0, gapMaxMs: 0 }), true);
+  await runner._runPromise;
+  assert.deepEqual(seen, [null], "all draws failed — VPN-off, the account still ran");
+  assert.equal(loadAllFail()[0].signupVpnLocation, "");
+  assert.ok(
+    runner.logLines.some((l) => /signing up VPN-off for this account/.test(l.msg)),
+    "the fallback is logged"
+  );
+});
+
+test("signup VPN: SIGNUP_VPN=0 turns it off entirely — no tunnel, no location passed", async () => {
+  process.env.CREATOR_RESULTS_FILE = path.join(tmpDir, "results-signup-off.json");
+  delete require.cache[require.resolve("../lib/results")];
+  delete require.cache[require.resolve("../lib/runner")];
+  const { Runner: RunnerOff } = require("../lib/runner");
+  const vpn = signupVpnFactory();
+  const seen = [];
+  const createFn = async (opts) => {
+    seen.push(opts.signupLocation || null);
+    return { ...createdRow(opts.domainMail, "us-nyc"), signupGmail: opts.gmail };
+  };
+  process.env.SIGNUP_VPN = "0";
+  try {
+    const runner = new RunnerOff({ createFn, vpnFactory: () => vpn });
+    assert.equal(runner.start({ emails: [MAIL1], countries: ["us"], gapMinMs: 0, gapMaxMs: 0 }), true);
+    await runner._runPromise;
+    assert.deepEqual(seen, [null], "no signup location when disabled");
+    assert.deepEqual(vpn.connects, [], "no tunnel attempted when disabled");
+    assert.equal(runner.getStatus().signupVpn.enabled, false);
+  } finally {
+    delete process.env.SIGNUP_VPN;
+  }
+});
+
+test("signup VPN: the deck cycles instead of stopping when the run outlasts the pool", async () => {
+  process.env.CREATOR_RESULTS_FILE = path.join(tmpDir, "results-signup-cycle.json");
+  delete require.cache[require.resolve("../lib/results")];
+  delete require.cache[require.resolve("../lib/runner")];
+  const { Runner: RunnerCycle } = require("../lib/runner");
+  const vpn = signupVpnFactory({ pool: [SIGNUP_POOL[0]] }); // one location, three accounts
+  const seen = [];
+  const createFn = async (opts) => {
+    seen.push(opts.signupLocation ? opts.signupLocation.id : null);
+    return { ...createdRow(opts.domainMail, "us-nyc"), signupGmail: opts.gmail };
+  };
+  const runner = new RunnerCycle({ createFn, vpnFactory: () => vpn });
+  assert.equal(runner.start({ emails: [MAIL1, MAIL2, MAIL3], countries: ["us"], gapMinMs: 0, gapMaxMs: 0 }), true);
+  await runner._runPromise;
+  assert.deepEqual(seen, ["de-ber", "de-ber", "de-ber"], "the single-location deck cycles");
 });

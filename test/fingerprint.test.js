@@ -50,6 +50,13 @@ test("cityProfile: known cities map to their timezone + locale + coordinates", (
     ["au-mel", "Australia/Melbourne", "en-AU"],
     ["gb-lon", "Europe/London", "en-GB"],
     ["uk-lon", "Europe/London", "en-GB"],
+    // Non-Muse countries (signup VPN pool, 2026-12-06): the
+    // fingerprint follows the signup exit city, not the US default.
+    ["de-ber", "Europe/Berlin", "de-DE"],
+    ["fr-par", "Europe/Paris", "fr-FR"],
+    ["in-mum", "Asia/Kolkata", "en-IN"],
+    ["br-sao", "America/Sao_Paulo", "pt-BR"],
+    ["nl-ams", "Europe/Amsterdam", "nl-NL"],
   ];
   for (const [id, tz, locale] of cases) {
     const p = cityProfile(id);
@@ -67,7 +74,8 @@ test("cityProfile: unknown city → country default; unknown country/empty → U
   assert.deepEqual(cityProfile("us-zzz"), cityProfile("us-nyc"), "unknown US city → US default");
   assert.equal(cityProfile("ca-zzz").timezoneId, "America/Toronto", "unknown CA city → CA default");
   assert.equal(cityProfile("jp-zzz").locale, "ja-JP", "unknown JP city → JP default");
-  assert.equal(cityProfile("de-ber").timezoneId, "America/New_York", "unknown country → US default");
+  assert.equal(cityProfile("xx-yyy").timezoneId, "America/New_York", "unknown country → US default");
+  assert.equal(cityProfile("xx-yyy").locale, "en-US", "unknown country → US locale");
   assert.equal(cityProfile("").locale, "en-US", "empty id → US default");
   assert.equal(cityProfile(null).timezoneId, "America/New_York", "null id → US default");
 });
