@@ -350,6 +350,51 @@ file-level:
   creation is not supported: multiple OpenVPN tunnels do not run
   cleanly on one laptop, and simultaneous signups are riskier.
 
+## Troubleshooting
+
+Each problem below is one the script logs clearly — check the live
+log on the webpage first; it says which step failed and what the
+page looked like.
+
+- **OpenVPN fails to start.** Run the terminal as Administrator
+  and try again. OpenVPN cannot start a tunnel without it. If
+  `openvpn` is not on your PATH, set `OPENVPN_BIN` in `.env`
+  (for example `C:\Program Files\OpenVPN\bin\openvpn.exe`).
+- **The VPN tunnel never comes up.** The script tries up to 3
+  server files per city (30 seconds each) before writing a city
+  off for the run, then moves to the next city. If several cities
+  fail the same way at once, the problem is usually on the VPN
+  provider's side, not in the script — wait a while and try a
+  different city before changing anything.
+- **The signup OTP never arrives.** The script polls Gmail for up
+  to 120 seconds. Check that the creation Gmail is connected on
+  the webpage (see [Connecting Gmail](#connecting-gmail)) and that
+  the code is in its inbox — the fetch only accepts codes newer
+  than the moment the code was requested, so an old code is never
+  used. If Gmail is not connected, type the code in the manual OTP
+  box on the webpage (it waits up to 5 minutes).
+- **"You can't create a new account right now".** This popup is
+  normal when Meta rate-limits creation. The script clicks OK,
+  marks that account `failed` in the results, and moves on to the
+  next account — the batch never stops on it.
+- **Robot check / redirected back to the login page.** The script
+  marks the account `failed` and moves on. Stop the run: a burned
+  creation Gmail or IP cluster does not recover by retrying —
+  hammering retries makes it worse. Rest the Gmail, and use a
+  different creation Gmail next time.
+- **The waitlist will not clear after the VPN connects.** The
+  script tries the countries in the order set in `VPN_COUNTRIES`,
+  one city at a time, and reloads after each switch. Let it work
+  through the list; if every country fails, stop the run and try
+  again later.
+- **The email-change code does not arrive.** The code is sent to
+  the domain mail, which must forward to the OTP inbox
+  (`FORWARD_GMAIL`). Check that forwarding is set up for that
+  domain mail, and that the OTP inbox is connected on the webpage.
+  The script polls for up to 120 seconds before giving up on that
+  account (it is saved as `created_needs_email_change` and retried
+  on the next run).
+
 ## For developers
 
 ### Architecture
