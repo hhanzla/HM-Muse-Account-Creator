@@ -27,6 +27,7 @@ const ovpnDir = path.join(tmpDir, "ovpn");
 fs.mkdirSync(ovpnDir, { recursive: true });
 fs.writeFileSync(path.join(ovpnDir, "us-nyc.prod.surfshark.com.udp.ovpn"), "");
 process.env.OVPN_DIR = ovpnDir;
+process.env.CREATOR_GMAIL = "your-creation@gmail.com"; // the creation Gmail every account signs up with
 // The batch list for every /api/start in this file.
 const emailListFile = path.join(tmpDir, "email.txt");
 const EMAIL_LIST_TEXT = "muse9xxxx@devlink.bond\nmuse10yyyy@myyportfolio.cyou\n";
@@ -108,6 +109,19 @@ test("a missing email.txt is a 400 before any browser opens", async () => {
     assert.equal(runner.running, false, "no run started");
   } finally {
     fs.renameSync(emailListFile + ".bak", emailListFile);
+  }
+});
+
+test("a missing CREATOR_GMAIL is a 400 before any browser opens", async () => {
+  const savedGmail = process.env.CREATOR_GMAIL;
+  delete process.env.CREATOR_GMAIL;
+  try {
+    const { status, body } = await postStart({ countries: ["us"], gapMinSec: 0, gapMaxSec: 0 });
+    assert.equal(status, 400);
+    assert.match(String(body.error || ""), /CREATOR_GMAIL/);
+    assert.equal(runner.running, false, "no run started");
+  } finally {
+    if (savedGmail !== undefined) process.env.CREATOR_GMAIL = savedGmail;
   }
 });
 
@@ -204,8 +218,8 @@ test("start carries no start-VPN option — the VPN connects only at the waitlis
 });
 
 test("the Gmail connect accepts the creation Gmail and the OTP inbox", async () => {
-  // which=creator starts OAuth for hanzlahorror (signup OTPs arrive
-  // in its own inbox); which=otp for hazzimasood (email-change OTPs
+  // which=creator starts OAuth for your-creation (signup OTPs arrive
+  // in its own inbox); which=otp for your-otp-inbox (email-change OTPs
   // land there). No OAuth client is configured in the test env, so a
   // valid `which` fails later than validation — the point here is
   // that neither inbox is rejected as invalid.
@@ -232,7 +246,7 @@ test("the form has a headed checkbox, off by default, sent with the batch", () =
 test("the form has no VPN-from-start checkbox — the feature was removed", () => {
   const html = fs.readFileSync(path.join(__dirname, "..", "public", "index.html"), "utf8");
   assert.ok(!html.includes('id="vpn-from-start"'), "no start-VPN checkbox");
-  assert.ok(!html.includes("VPN start se connect rakho"), "no start-VPN label");
+  assert.ok(!html.includes("Start the VPN"), "no start-VPN label");
   assert.ok(!html.includes("vpnFromStart"), "no start-VPN flag anywhere on the page");
 });
 
@@ -258,7 +272,7 @@ test("the form exposes the email.txt batch controls and both Gmail connects", ()
   assert.ok(html.includes('id="connect-creator"'), "creation-Gmail connect button");
   assert.ok(html.includes("which=creator"), "creation-Gmail auth link");
   assert.ok(html.includes("CREATOR_GMAIL"), "CREATOR_GMAIL reference");
-  assert.ok(html.includes("hanzlahorror"), "creation Gmail address");
+  assert.ok(html.includes("your-creation@gmail.com"), "creation Gmail address");
   assert.ok(html.includes('id="gmail-creator"'), "creation Gmail card");
   // The batch is the email.txt list; the Gmail connect is the OTP inbox.
   assert.ok(html.includes('id="email-list-status"'), "email.txt status line");

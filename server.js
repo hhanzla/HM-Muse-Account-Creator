@@ -9,12 +9,12 @@
  * The batch reads its mails from email.txt in this folder (one mail
  * per line — the TARGET muse-mails). Every account is created with
  * the SAME plain creation Gmail (CREATOR_GMAIL —
- * hanzlahorror@gmail.com; signup with a variant of it does not
+ * your-creation@gmail.com; signup with a variant of it does not
  * work), then Settings is opened after the chat loads, so the mail
  * can be changed to the next muse-mail from email.txt (Hanzla does
  * the change himself for now — he will dictate the steps later).
  * Signup OTPs are read through the creator Gmail connect on the
- * webpage; the OTP inbox (hazzimasood@gmail.com, where the
+ * webpage; the OTP inbox (your-otp-inbox@gmail.com, where the
  * muse-mails forward) stays connected for the mail-change steps.
  *
  * API:
@@ -172,8 +172,7 @@ const server = http.createServer(async (req, res) => {
       }
       // Gap after each account (seconds, from the form). 0/0 = no gap.
       // A missing field falls back to the .env CREATE_GAP values.
-      const gapMin = parseGapSec(data && data.gapMinSec);
-      const gapMax = parseGapSec(data && data.gapMaxSec);
+      const gapMin = parseGapSec(data && data.gapMinSec);      const gapMax = parseGapSec(data && data.gapMaxSec);
       if ((gapMin && gapMin.error) || (gapMax && gapMax.error)) {
         sendJson(res, 400, { error: (gapMin && gapMin.error) || (gapMax && gapMax.error) });
         return;
@@ -182,6 +181,10 @@ const server = http.createServer(async (req, res) => {
       const gapMaxMs = gapMax ? gapMax.seconds * 1000 : CREATE_GAP_MAX_MS;
       if (gapMaxMs < gapMinMs) {
         sendJson(res, 400, { error: "The max gap must be at least the min gap." });
+        return;
+      }
+      if (!runner.creatorGmail()) {
+        sendJson(res, 400, { error: "CREATOR_GMAIL is not set — set the creation Gmail in .env first." });
         return;
       }
       runner.start({ emails, countries, gapMinMs, gapMaxMs, headed: data && data.headed === true });
@@ -219,8 +222,8 @@ const server = http.createServer(async (req, res) => {
     }
 
     // Start Gmail OAuth — the creation Gmail (which=creator:
-    // hanzlahorror@gmail.com, signup OTPs arrive in its own inbox)
-    // or the OTP inbox (which=otp: hazzimasood@gmail.com, where the
+    // your-creation@gmail.com, signup OTPs arrive in its own inbox)
+    // or the OTP inbox (which=otp: your-otp-inbox@gmail.com, where the
     // muse-mails forward, so email-change OTPs land there).
     if (req.method === "GET" && pathname === "/api/auth/gmail") {
       const which = url.searchParams.get("which") || "otp";
@@ -293,7 +296,7 @@ if (require.main === module) {
       console.log(`📧 Mails: ${err.message}`);
     }
     console.log(`📁 Results: data/results.json (import into the panel later)`);
-    console.log(`👤 Creation Gmail: ${process.env.CREATOR_GMAIL || "hanzlahorror@gmail.com"} (every account signs up with this Gmail; Settings opens after the chat loads so the mail can be changed to the next muse-mail)`);
+    console.log(`👤 Creation Gmail: ${process.env.CREATOR_GMAIL || "(not set — add CREATOR_GMAIL to .env)"} (every account signs up with this Gmail; Settings opens after the chat loads so the mail can be changed to the next muse-mail)`);
     console.log(`📬 OTP inbox: ${process.env.FORWARD_GMAIL || "(FORWARD_GMAIL not set in .env — connect the inbox on the page)"}`);
     if (!process.env.SURFSHARK_USER || !process.env.SURFSHARK_PASS) {
       console.warn("⚠️  SURFSHARK_USER / SURFSHARK_PASS are not set — add them to .env before creating.");

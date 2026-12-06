@@ -853,7 +853,7 @@ function recordingProvider(seen, makeMail) {
 }
 
 const SIGNUP_OPTS = {
-  gmail: "hanzlahorror@gmail.com",
+  gmail: "your-creation@gmail.com",
   domainMail: "muse9xxxx@devlink.bond",
   vpn: null,
   vpnLocations: [],
@@ -889,8 +889,8 @@ test("createAccount: a code sent at submit time is picked (cutoff is before the 
     // the automated change fails fast and the account stays on
     // the creation Gmail.
     assert.equal(row.status, "created_needs_email_change");
-    assert.equal(row.gmail, "hanzlahorror@gmail.com", "the account stays on the creation Gmail");
-    assert.equal(row.signupGmail, "hanzlahorror@gmail.com", "the signup Gmail is recorded on the row");
+    assert.equal(row.gmail, "your-creation@gmail.com", "the account stays on the creation Gmail");
+    assert.equal(row.signupGmail, "your-creation@gmail.com", "the signup Gmail is recorded on the row");
     assert.ok(row.createdAt, "createdAt recorded — the code was accepted");
     assert.equal(seen.length, 1, "OTP fetched once");
     assert.ok(
@@ -898,7 +898,7 @@ test("createAccount: a code sent at submit time is picked (cutoff is before the 
       "cutoff (" + seen[0].after.toISOString() + ") predates the sent code"
     );
     assert.equal(seen[0].inbox, "creator", "the signup OTP comes from the creation Gmail's own inbox");
-    assert.equal(seen[0].address, "hanzlahorror@gmail.com", "the signup OTP search is to:<the Gmail used for this signup>");
+    assert.equal(seen[0].address, "your-creation@gmail.com", "the signup OTP search is to:<the Gmail used for this signup>");
     assert.ok(page.waitedStates.includes("networkidle"), "page settled (network idle) before the form was touched");
   } finally {
     restore();
@@ -941,13 +941,13 @@ test("createAccount: a full run ends at created_needs_email_change with Settings
     const row = await createAccount({ ...SIGNUP_OPTS, onLog: (m) => logs.push(m), otpProvider: provider });
     assert.equal(row.status, "created_needs_email_change");
     assert.equal(row.domainMail, "muse9xxxx@devlink.bond");
-    assert.equal(row.gmail, "hanzlahorror@gmail.com", "the account stays on the creation Gmail");
-    assert.equal(row.signupGmail, "hanzlahorror@gmail.com", "the signup Gmail is recorded on the row");
+    assert.equal(row.gmail, "your-creation@gmail.com", "the account stays on the creation Gmail");
+    assert.equal(row.signupGmail, "your-creation@gmail.com", "the signup Gmail is recorded on the row");
     assert.ok(row.createdAt, "createdAt recorded — the code was accepted");
     assert.equal(settings.clicked, 1, "Settings was clicked — the open-Settings step runs after the chat loads");
     assert.ok(calls.length >= 1, "the signup OTP was fetched");
     assert.ok(calls.every((c) => c.inbox === "creator"), "the signup OTP comes from the creation Gmail's inbox");
-    assert.ok(calls.every((c) => c.address === "hanzlahorror@gmail.com"), "the signup OTP search is to:<the Gmail used for this signup>");
+    assert.ok(calls.every((c) => c.address === "your-creation@gmail.com"), "the signup OTP search is to:<the Gmail used for this signup>");
     assert.ok(
       logs.every((m) => !m.includes("399912")),
       "the OTP code value (399912) never appears in any log line — only 'OTP found' style lines"
@@ -1208,7 +1208,7 @@ test("waitForBrowserClosed: waits until the window is closed, then resolves", as
   const b = new FakeBrowser(null);
   const logs = [];
   const p = waitForBrowserClosed(b, { timeoutMs: 5000, onLog: (m) => logs.push(m) });
-  assert.ok(logs.some((m) => /Browser khula chhora hai/.test(m)), "the leave-open line is logged");
+  assert.ok(logs.some((m) => /Browser left open/.test(m)), "the leave-open line is logged");
   setTimeout(() => b.disconnect(), 30);
   assert.equal(await p, "closed", "the wait reports why it ended");
   assert.equal(b.isConnected(), false);
@@ -1858,7 +1858,7 @@ test("createAccount: a profile form that does not advance fails with the profile
 
 test("createAccount in headed mode: the failure reason is logged before the leave-open hold finishes", async () => {
   // The live muse8 case (2026-12-01): in headed mode the terminal
-  // showed only "Browser khula chhora hai…" — the reason only
+  // showed only "Browser left open…" — the reason only
   // appeared in the runner's FAILED line after the hold ended.
   // The FAILED line must print first, while the window is open.
   const { page, root, sentAt } = signupFlowWithProfile({ profileStuck: true });
@@ -1893,7 +1893,7 @@ test("createAccount in headed mode: the failure reason is logged before the leav
       await new Promise((r) => setTimeout(r, 20));
     }
     const failedAt = logs.findIndex((m) => /^FAILED: Profile step did not advance/.test(m));
-    const holdAt = logs.findIndex((m) => /Browser khula chhora hai/.test(m));
+    const holdAt = logs.findIndex((m) => /Browser left open/.test(m));
     assert.ok(failedAt >= 0, "the failure reason was logged: " + JSON.stringify(logs));
     assert.ok(holdAt >= 0, "the leave-open hold line was logged");
     assert.ok(failedAt < holdAt, "the FAILED line came before the hold line");
@@ -2097,7 +2097,7 @@ test("createAccount: an existing-account screen after the code clicks Continue, 
     assert.ok(logs.some((m) => /Settings opened/.test(m)), "Settings opened before the account was marked done");
     assert.ok(!logs.some((m) => /Disclosure/i.test(m)), "no disclosure on the retry path");
     assert.equal(row.status, "created_needs_email_change");
-    assert.equal(row.gmail, "hanzlahorror@gmail.com", "the account stays on the creation Gmail");
+    assert.equal(row.gmail, "your-creation@gmail.com", "the account stays on the creation Gmail");
   } finally {
     restore();
   }
@@ -2130,8 +2130,8 @@ test("createAccount: the chat already loaded at open (Gmail already logged in) o
     assert.equal(row.createdAt, null, "no createdAt — no new account was created");
     assert.ok(row.accessedAt, "accessedAt recorded");
     assert.equal(row.error, "");
-    assert.equal(row.gmail, "hanzlahorror@gmail.com", "the account stays on the creation Gmail");
-    assert.equal(row.signupGmail, "hanzlahorror@gmail.com");
+    assert.equal(row.gmail, "your-creation@gmail.com", "the account stays on the creation Gmail");
+    assert.equal(row.signupGmail, "your-creation@gmail.com");
     assert.equal(otpCalls, 0, "no OTP fetched — the signup never started");
   } finally {
     restore();
@@ -2256,7 +2256,7 @@ test("createAccount: already logged in and already on the target mail skips Sett
   try {
     const row = await createAccount({
       ...SIGNUP_OPTS,
-      domainMail: "hanzlahorror@gmail.com",
+      domainMail: "your-creation@gmail.com",
       onLog: (m) => logs.push(m),
       otpProvider: async () => {
         throw new Error("OTP must not be fetched for an already-logged-in account");
@@ -2269,7 +2269,7 @@ test("createAccount: already logged in and already on the target mail skips Sett
     assert.equal(row.createdAt, null, "no createdAt");
     assert.ok(row.accessedAt, "accessedAt recorded");
     assert.equal(row.error, "");
-    assert.equal(row.gmail, "hanzlahorror@gmail.com");
+    assert.equal(row.gmail, "your-creation@gmail.com");
   } finally {
     restore();
   }
@@ -2312,7 +2312,7 @@ test("createAccount: after the code, the activation (name-choice) view is the lo
     assert.ok(logs.some((m) => /Settings opened/.test(m)), "Settings opened after the activation view");
     assert.ok(row.accessedAt, "chat reached");
     assert.equal(row.status, "created_needs_email_change");
-    assert.equal(row.gmail, "hanzlahorror@gmail.com", "the account stays on the creation Gmail");
+    assert.equal(row.gmail, "your-creation@gmail.com", "the account stays on the creation Gmail");
   } finally {
     restore();
   }
@@ -2513,7 +2513,7 @@ test("createAccount: an 'unknown' page that never resolves fails with the invent
   }
 });
 
-// ---------- poll logging: every re-snapshot prints (2026-12-01 "sare logs print") ----------
+// ---------- poll logging: every re-snapshot prints (2026-12-01 "print every log line") ----------
 
 // Minimal fake page for the poll helpers: pageSnapshot only needs
 // url()/title()/evaluate() returning the page text, pageInventory
@@ -2874,7 +2874,7 @@ test("waitForExistingAccountAdvance: a 'can't create' popup fails the mail with 
 });
 
 // ---------- VPN: connects ONLY at the waitlist bypass ----------
-// The "VPN start se connect rakho" feature was removed 2 Dec 2026:
+// The "connect the VPN at start" feature was removed 2 Dec 2026:
 // the VPN is disconnected at the start of every account and connects
 // only when the waitlist shows. connectVpnOnce and the
 // alreadyConnected bypass path are gone with it.
@@ -3112,7 +3112,7 @@ test("createAccount: a disclosure that shows 'Continuing…' for a while still a
     assert.equal(vpnConnects, 1, "one VPN location tried");
     assert.ok(logs.some((m) => /Settings opened/.test(m)), "Settings opened after the chat loaded");
     assert.equal(row.status, "created_needs_email_change");
-    assert.equal(row.gmail, "hanzlahorror@gmail.com", "the account stays on the creation Gmail");
+    assert.equal(row.gmail, "your-creation@gmail.com", "the account stays on the creation Gmail");
   } finally {
     restore();
   }
@@ -3135,7 +3135,7 @@ test("createAccount: reaching the chat opens Settings, then marks the account cr
       otpProvider: provider,
     });
     assert.equal(row.status, "created_needs_email_change");
-    assert.equal(row.gmail, "hanzlahorror@gmail.com", "the account stays on the creation Gmail");
+    assert.equal(row.gmail, "your-creation@gmail.com", "the account stays on the creation Gmail");
     assert.ok(settings(), "the chat carried a Settings control");
     assert.equal(settings().clicked, 1, "Settings was clicked — the open-Settings step runs after the chat loads");
     assert.ok(logs.some((m) => /Settings opened/.test(m)), "Settings opened before the account was marked done");
@@ -3205,9 +3205,9 @@ test("createAccount: a chat with no Settings control keeps the account on the cr
   try {
     const row = await createAccount({ ...SIGNUP_OPTS, otpProvider: provider });
     assert.equal(row.status, "created_needs_email_change", "a missing Settings control degrades the account, never fails it");
-    assert.equal(row.gmail, "hanzlahorror@gmail.com", "the account stays on the signup Gmail");
+    assert.equal(row.gmail, "your-creation@gmail.com", "the account stays on the signup Gmail");
     assert.equal(row.domainMail, "muse9xxxx@devlink.bond", "the target mail is still recorded");
-    assert.equal(row.signupGmail, "hanzlahorror@gmail.com", "the Gmail used is recorded");
+    assert.equal(row.signupGmail, "your-creation@gmail.com", "the Gmail used is recorded");
     assert.match(row.error, /Settings/, "the reason names Settings");
     assert.ok(row.createdAt, "createdAt recorded — the account exists");
     assert.ok(row.accessedAt, "chat reached");
@@ -3433,14 +3433,14 @@ const AC_HOME_TEXT = [
   "Meta Account",
   "Home",
   "Manage your settings across your profiles and Meta devices all in one place.",
-  "hanzlahorror@gmail.com",
+  "your-creation@gmail.com",
   "1 profile",
   "Meta Security Checkup",
   "More from Meta",
 ].join("\n");
 const AC_YOUR_ACCOUNT_TEXT = [
   "Your account",
-  "hanzlahorror@gmail.com",
+  "your-creation@gmail.com",
   "This is your default contact info. It helps you recognize your account.",
   "Friday",
   "Muse",
@@ -3451,15 +3451,15 @@ const AC_DEFAULT_CONTACT_TEXT = [
   "Use this to recognize your account across Meta apps. Changing your default won't change how you get notifications or log in.",
   "Preview",
   "Meta Account",
-  "hanzlahorror@gmail.com",
+  "your-creation@gmail.com",
   "Default",
-  "hanzlahorror@gmail.com",
+  "your-creation@gmail.com",
   "Add or edit contact info",
 ].join("\n");
 const AC_CONTACT_INFO_TEXT = [
   "Contact info",
   "Use this info to log in or recover your profiles and devices in this Meta Account.",
-  "hanzlahorror@gmail.com",
+  "your-creation@gmail.com",
   "See notification preferences",
   "Add new contact info",
 ].join("\n");
@@ -3489,7 +3489,7 @@ const AC_CODE_DONE_TEXT = [
 const AC_DONE_TEXT = [
   "Contact info",
   "Use this info to log in or recover your profiles and devices in this Meta Account.",
-  "hanzlahorror@gmail.com",
+  "your-creation@gmail.com",
   "muse9xxxx@devlink.bond",
   "See notification preferences",
   "Add new contact info",
@@ -3531,14 +3531,14 @@ const AC_DEFAULT_CONTACT_AFTER_CHANGE_TEXT = [
   "muse9xxxx@devlink.bond",
   "Default",
   "muse9xxxx@devlink.bond",
-  "hanzlahorror@gmail.com",
+  "your-creation@gmail.com",
   "Add or edit contact info",
 ].join("\n");
 const AC_CONTACT_INFO_BOTH_TEXT = [
   "Contact info",
   "Use this info to log in or recover your profiles and devices in this Meta Account.",
   "muse9xxxx@devlink.bond",
-  "hanzlahorror@gmail.com",
+  "your-creation@gmail.com",
   "See notification preferences",
   "Add new contact info",
 ].join("\n");
@@ -3552,7 +3552,7 @@ const AC_CONTACT_INFO_DOMAIN_ONLY_TEXT = [
   "Add new contact info",
 ].join("\n");
 const AC_OLD_MAIL_TEXT = [
-  "hanzlahorror@gmail.com",
+  "your-creation@gmail.com",
   "Manage visibility",
   "Delete email address",
 ].join("\n");
@@ -3590,7 +3590,7 @@ const AC_ERROR_PAGE_TEXT = [
 // screenshot, where the subtitle was visible while the title was
 // still loading).
 function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "role-button", emailInputShape = "email-type", noOldRow = false, noConfirmDelete = false, codeAfterNext = "done", removalEntry = "pre-change", hiddenNextFirst = false, staleCardBehindPopup = false, afterDelete = "login", directEntry = false, gotoSlowMs = 0, gotoLate = false, homePopup = null, probeOldGone = false } = {}) {
-  const gmail = "hanzlahorror@gmail.com";
+  const gmail = "your-creation@gmail.com";
   const domainMail = "muse9xxxx@devlink.bond";
   // Whether the mail change already happened (the removal-entry
   // state). "pre-change" = the Home the change flow starts from
@@ -3664,7 +3664,7 @@ function accountsCenterFlow({ otpCode = "123456", otpThrows = null, metaRow = "r
     // Live 5 Dec 2026: the dialog ALSO lists the existing contact
     // point as a checked radio (hidden) BEFORE the bare text field
     // — a naive .first() grabs the radio and fill() times out.
-    const radio = new FakeEl({ tag: "input", attrs: { type: "radio", name: "hanzlahorror@gmail.com", value: "hanzlahorror@gmail.com" } });
+    const radio = new FakeEl({ tag: "input", attrs: { type: "radio", name: "your-creation@gmail.com", value: "your-creation@gmail.com" } });
     radio.visible = false;
     dialog.append(radio);
     dialog.append(emailInput);
@@ -3998,7 +3998,7 @@ test("changeEmail: no Meta Account control — fails fast, OTP never fetched", a
   const got = await changeEmail({
     page,
     context,
-    gmail: "hanzlahorror@gmail.com",
+    gmail: "your-creation@gmail.com",
     domainMail: "muse9xxxx@devlink.bond",
     otpProvider: async (a) => {
       calls.push(a);
@@ -4118,8 +4118,8 @@ test("findEmailInput: a bare text input inside a role=dialog is found", async ()
   const page = new FakePage(root, { url: "https://accountscenter.meta.com/account_overview/contact_points" });
   const found = await findEmailInput(page);
   assert.ok(found, "the bare dialog input was found");
-  await found.fill("muse10jgzg@devlink.bond");
-  assert.equal(input.value, "muse10jgzg@devlink.bond");
+  await found.fill("muse10example@devlink.bond");
+  assert.equal(input.value, "muse10example@devlink.bond");
 });
 
 test("findEmailInput: the only input on the page is found when it has no email attributes", async () => {
@@ -4128,8 +4128,8 @@ test("findEmailInput: the only input on the page is found when it has no email a
   const page = new FakePage(root, { url: "https://accountscenter.meta.com/account_overview/contact_points" });
   const found = await findEmailInput(page);
   assert.ok(found, "the single bare input was found");
-  await found.fill("muse10jgzg@devlink.bond");
-  assert.equal(input.value, "muse10jgzg@devlink.bond");
+  await found.fill("muse10example@devlink.bond");
+  assert.equal(input.value, "muse10example@devlink.bond");
 });
 
 test("findEmailInput: two bare inputs and no email attributes — returns null, never guesses", async () => {
@@ -4150,8 +4150,8 @@ test("findEmailInput: polls until the input mounts", async () => {
   }, 30);
   const found = await findEmailInput(page, { timeoutMs: 500, pollMs: 10 });
   assert.ok(found, "the late-mounting input was found by polling");
-  await found.fill("muse10jgzg@devlink.bond");
-  assert.equal(input.value, "muse10jgzg@devlink.bond");
+  await found.fill("muse10example@devlink.bond");
+  assert.equal(input.value, "muse10example@devlink.bond");
 });
 
 test("changeEmail: Add email with Meta's bare dialog input (live 5 Dec shape) — the full flow still completes", async () => {
@@ -4176,22 +4176,22 @@ test("changeEmail: Add email with Meta's bare dialog input (live 5 Dec shape) �
 test("findEmailInput: a hidden radio before the bare dialog input is skipped", async () => {
   const root = new FakeEl({ tag: "div" });
   const dialog = root.append(new FakeEl({ tag: "div", attrs: { role: "dialog" } }));
-  const radio = dialog.append(new FakeEl({ tag: "input", attrs: { type: "radio", name: "hanzlahorror@gmail.com", value: "hanzlahorror@gmail.com" } }));
+  const radio = dialog.append(new FakeEl({ tag: "input", attrs: { type: "radio", name: "your-creation@gmail.com", value: "your-creation@gmail.com" } }));
   radio.visible = false;
   const input = dialog.append(new FakeEl({ tag: "input", attrs: { type: "text" } }));
   root.append(new FakeEl({ tag: "button", text: "Next" }));
   const page = new FakePage(root, { url: "https://accountscenter.meta.com/account_overview/contact_points" });
   const found = await findEmailInput(page);
   assert.ok(found, "the visible bare input was found, not the hidden radio");
-  await found.fill("muse10jgzg@devlink.bond");
-  assert.equal(input.value, "muse10jgzg@devlink.bond");
-  assert.equal(radio.value, "hanzlahorror@gmail.com", "the radio was never filled");
+  await found.fill("muse10example@devlink.bond");
+  assert.equal(input.value, "muse10example@devlink.bond");
+  assert.equal(radio.value, "your-creation@gmail.com", "the radio was never filled");
 });
 
 test("findEmailInput: a dialog with only a hidden radio — returns null, never guesses", async () => {
   const root = new FakeEl({ tag: "div" });
   const dialog = root.append(new FakeEl({ tag: "div", attrs: { role: "dialog" } }));
-  const radio = dialog.append(new FakeEl({ tag: "input", attrs: { type: "radio", name: "hanzlahorror@gmail.com", value: "hanzlahorror@gmail.com" } }));
+  const radio = dialog.append(new FakeEl({ tag: "input", attrs: { type: "radio", name: "your-creation@gmail.com", value: "your-creation@gmail.com" } }));
   radio.visible = false;
   const page = new FakePage(root, { url: "https://accountscenter.meta.com/account_overview/contact_points" });
   const found = await findEmailInput(page);
@@ -4200,14 +4200,14 @@ test("findEmailInput: a dialog with only a hidden radio — returns null, never 
 
 test("findEmailInput: one visible text input among hidden radios on the page — found", async () => {
   const root = new FakeEl({ tag: "div" });
-  const radio = root.append(new FakeEl({ tag: "input", attrs: { type: "radio", name: "hanzlahorror@gmail.com", value: "hanzlahorror@gmail.com" } }));
+  const radio = root.append(new FakeEl({ tag: "input", attrs: { type: "radio", name: "your-creation@gmail.com", value: "your-creation@gmail.com" } }));
   radio.visible = false;
   const input = root.append(new FakeEl({ tag: "input", attrs: { type: "text" } }));
   const page = new FakePage(root, { url: "https://accountscenter.meta.com/account_overview/contact_points" });
   const found = await findEmailInput(page);
   assert.ok(found, "the single visible text input was found");
-  await found.fill("muse10jgzg@devlink.bond");
-  assert.equal(input.value, "muse10jgzg@devlink.bond");
+  await found.fill("muse10example@devlink.bond");
+  assert.equal(input.value, "muse10example@devlink.bond");
 });
 
 // ---------- removeOldMail: the old Gmail is deleted (5 Dec 2026 dictation) ----------
@@ -5057,7 +5057,7 @@ test("createAccount: already-logged-in retry, 1 mail, the add fails — status c
   try {
     const row = await createAccount({ ...SIGNUP_OPTS, stepTimeoutMs: 500, metaTimeoutMs: 500, onLog: (m) => logs.push(m), otpProvider: provider });
     assert.equal(row.status, "created_needs_email_change", "row: " + JSON.stringify(row));
-    assert.equal(row.gmail, "hanzlahorror@gmail.com", "the account stays on the creation Gmail");
+    assert.equal(row.gmail, "your-creation@gmail.com", "the account stays on the creation Gmail");
     assert.equal(row.createdAt, null, "no createdAt — no new account was created");
     assert.ok(/No OTP arrived/.test(row.error || ""), "reason names the missing code: " + row.error);
     assert.equal(otpCalls, 1, "the code was fetched once, for the add");
@@ -5144,7 +5144,7 @@ test("createAccount in headed mode: after Settings opens, the window is held ope
     browser.disconnect();
     const row = await pending;
     assert.equal(row.status, "created_needs_email_change");
-    assert.equal(row.gmail, "hanzlahorror@gmail.com", "the account stays on the creation Gmail");
+    assert.equal(row.gmail, "your-creation@gmail.com", "the account stays on the creation Gmail");
     // The fake Settings has no Meta Account control, so the
     // automated change fails fast and the row records why the
     // account still needs its mail changed by hand.
