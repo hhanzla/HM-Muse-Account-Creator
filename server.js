@@ -297,7 +297,7 @@ if (require.main === module) {
     }
     console.log(`📁 Results: data/results.json (import into the panel later)`);
     console.log(`👤 Creation Gmail: ${process.env.CREATOR_GMAIL || "(not set — add CREATOR_GMAIL to .env)"} (every account signs up with this Gmail; Settings opens after the chat loads so the mail can be changed to the next muse-mail)`);
-    console.log(`📬 OTP inbox: ${process.env.FORWARD_GMAIL || "(FORWARD_GMAIL not set in .env — connect the inbox on the page)"}`);
+    console.log(`📬 Domain-mail OTP: HM Inbox (hminbox.bond — addresses must be Shared on hminbox.bond/mails)${process.env.FORWARD_GMAIL ? "; legacy OTP inbox: " + process.env.FORWARD_GMAIL : ""}`);
     if (!process.env.SURFSHARK_USER || !process.env.SURFSHARK_PASS) {
       console.warn("⚠️  SURFSHARK_USER / SURFSHARK_PASS are not set — add them to .env before creating.");
     }

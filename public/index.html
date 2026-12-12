@@ -154,7 +154,7 @@
         <div class="cards">
           <div class="card"><div class="label">Run</div><div class="value" id="run-state">Idle</div><div class="hint" id="run-current"></div></div>
           <div class="card"><div class="label">Creation Gmail</div><div class="value" id="gmail-creator">–</div><div class="hint" id="gmail-creator-hint">your-creation@gmail.com — signup Gmail</div></div>
-          <div class="card"><div class="label">OTP inbox</div><div class="value" id="gmail-otp">–</div><div class="hint" id="gmail-otp-hint">your-otp-inbox@gmail.com — OTP inbox</div></div>
+          <div class="card"><div class="label">Domain-mail OTP</div><div class="value" id="gmail-otp">HM Inbox</div><div class="hint" id="gmail-otp-hint">hminbox.bond — Shared addresses only</div></div>
           <div class="card"><div class="label">Created</div><div class="value" id="created-count">–</div><div class="hint" id="working-loc"></div></div>
         </div>
       </section>
@@ -215,8 +215,8 @@
             <p class="note">Without this, type each OTP by hand.</p>
           </div>
           <div class="panel">
-            <h2>OTP Inbox</h2>
-            <p class="sub">Change OTPs land here. Token stays in <code>config/</code>.</p>
+            <h2>OTP Inbox (legacy)</h2>
+            <p class="sub">@hminbox.bond change OTPs come from HM Inbox — no connection needed, just keep the address Shared on hminbox.bond/mails. This Gmail is only for old-domain mails. Token stays in <code>config/</code>.</p>
             <div class="btnrow">
               <button id="connect-otp">Connect OTP Inbox</button>
             </div>
@@ -261,11 +261,14 @@ async function fetchStatus() {
     $("gmail-creator-hint").textContent = s.creatorGmail
       ? (s.creatorGmail + " — signup Gmail")
       : "Set CREATOR_GMAIL in .env";
-    $("gmail-otp").textContent = s.gmailConnected.otp ? "Connected" : "Not connected";
-    $("gmail-otp").className = "value " + (s.gmailConnected.otp ? "ok" : "bad");
-    $("gmail-otp-hint").textContent = s.otpInbox
-      ? (s.otpInbox + " — OTP inbox")
-      : "Set FORWARD_GMAIL in .env";
+    // Domain-mail codes come from HM Inbox (no Gmail token);
+    // the legacy OTP Gmail only matters for old-domain mails.
+    const hmOn = !s.hmInbox || s.hmInbox.enabled;
+    $("gmail-otp").textContent = hmOn ? "HM Inbox" : (s.gmailConnected.otp ? "Connected" : "Not connected");
+    $("gmail-otp").className = "value " + (hmOn || s.gmailConnected.otp ? "ok" : "bad");
+    $("gmail-otp-hint").textContent = hmOn
+      ? "hminbox.bond — Shared addresses only"
+      : (s.otpInbox ? (s.otpInbox + " — legacy OTP inbox") : "Set FORWARD_GMAIL in .env");
     $("created-count").textContent = s.createdCount + " / " + s.resultsCount;
     $("working-loc").textContent = s.workingLocation ? ("VPN: " + s.workingLocation) : "";
     $("start").disabled = s.running;

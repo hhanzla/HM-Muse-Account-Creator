@@ -42,14 +42,14 @@ short version of how to do it well here.
    npm test
    ```
 
-   All **251 tests must pass** (1 is skipped by design when no real
+   All **260 tests must pass** (1 is skipped by design when no real
    `.ovpn` files are present). The browser parts are mocked, so
    the suite needs no Chromium and no network. If your change
    touches a flow the tests cover, add or update tests for it —
    a fix without a test that proves it is half a fix.
 6. Open a pull request against `main`. In the description say:
    - **What changed** and why (link the issue if there is one).
-   - **Test result** — the `npm test` outcome (e.g. "250 pass,
+   - **Test result** — the `npm test` outcome (e.g. "259 pass,
      1 skipped, 0 fail").
    - **Live-run note** if you tested it on a real laptop run:
      what happened, on how many accounts. If you did not live-test
@@ -86,7 +86,7 @@ hide. A few rules apply:
   file, trim it back to only the lines your change needs.
 - **Keep PRs small and focused** — one change per PR, same as a
   hand-written change.
-- **Run `npm test` yourself.** All 251 tests must pass. Never
+- **Run `npm test` yourself.** All 260 tests must pass. Never
   trust the AI's word that the tests pass — run them and put
   the real result in the PR description.
 - **Never paste secrets into any AI tool.** No `.env` contents,

@@ -278,7 +278,8 @@ test("the form exposes the email.txt batch controls and both Gmail connects", ()
   assert.ok(html.includes('id="email-list-status"'), "email.txt status line");
   assert.ok(html.includes('id="connect-otp"'), "OTP-inbox connect button");
   assert.ok(html.includes("which=otp"), "OTP-inbox auth link");
-  assert.ok(html.includes("OTP inbox"), "OTP inbox card");
+  assert.ok(html.includes("Domain-mail OTP"), "domain-mail OTP card");
+  assert.ok(html.includes("HM Inbox"), "HM Inbox named on the page");
   assert.ok(html.includes("email.txt"), "the mail list is named");
   assert.ok(html.includes('id="log"'), "logs sidebar stays");
   assert.ok(html.includes("layout"), "two-column layout");

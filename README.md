@@ -15,9 +15,10 @@ Creation only.
 
 ## Quick start (plain user — follow in order)
 
-You need a Windows laptop, a Surfshark account, two Gmails and a
-Google Cloud project (steps 3–5 below explain each one — nothing is
-assumed).
+You need a Windows laptop, a Surfshark account, one Gmail (the
+creation Gmail) and a Google Cloud project (steps 3–5 below
+explain each one — nothing is assumed). Domain mails live on
+**HM Inbox** (hminbox.bond) — no second Gmail is needed for them.
 
 1. **Install Node.js 20+** from https://nodejs.org, and **OpenVPN
    for Windows**. Run your terminal as **Administrator** (OpenVPN
@@ -44,20 +45,23 @@ assumed).
    copy .env.example .env
    ```
    Fill in `CREATOR_GMAIL` (the Gmail every account signs up
-   with), `FORWARD_GMAIL` (the Gmail your domain mails forward
-   to), `SURFSHARK_USER` / `SURFSHARK_PASS`, and
+   with), `SURFSHARK_USER` / `SURFSHARK_PASS`, and
    `GOOGLE_OAUTH_CLIENT_ID` / `GOOGLE_OAUTH_CLIENT_SECRET` from
    step 4. Every value in `.env.example` is a placeholder —
    replace it with your own. Never share your `.env`.
 6. **Put your mails in `email.txt`** — one domain mail per line,
-   in this folder. (Blank lines are skipped, duplicates are
+   in this folder, e.g. `muse1-xxxx@hminbox.bond`. Every
+   @hminbox.bond address must first be **created and Shared** on
+   https://hminbox.bond/mails — the script reads its
+   email-change code from HM Inbox, and an unshared address
+   answers nothing. (Blank lines are skipped, duplicates are
    dropped. The file is gitignored and never committed.)
 7. **Run it** (as Administrator):
    ```bat
    npm start
    ```
-   Open http://127.0.0.1:8787 in the browser, connect both
-   Gmails once (see [Connecting Gmail](#connecting-gmail)), pick
+   Open http://127.0.0.1:8787 in the browser, connect the
+   creation Gmail once (see [Connecting Gmail](#connecting-gmail)), pick
    the VPN countries, and press **Start**.
 
 That is the whole flow. The sections below explain each part in
@@ -79,7 +83,7 @@ detail.
   OTP box, results table.
 - Idempotent re-runs: finished accounts are skipped, unfinished
   ones are retried from their actual state.
-- 251 unit tests, browser parts mocked — no network needed to run
+- 260 unit tests, browser parts mocked — no network needed to run
   them.
 
 ## What it does, per account
@@ -113,9 +117,13 @@ detail.
 3. **Change the mail to the account's own domain mail** — the
    script opens Meta Accounts Center directly at the contact-info
    page, adds the next domain mail from `email.txt`, and confirms
-   it with the code sent to that mail. The code arrives in the OTP
-   inbox (`FORWARD_GMAIL` — the domain mails forward there) and is
-   fetched automatically, or typed by hand in the OTP box. After
+   it with the code sent to that mail. For an @hminbox.bond mail
+   the code is fetched automatically from **HM Inbox**
+   (hminbox.bond — the address must be created and **Shared** on
+   https://hminbox.bond/mails; no Gmail token is involved).
+   Old-domain mails still use the OTP inbox (`FORWARD_GMAIL`,
+   where HM Mails forwarded). Either way the code can also be
+   typed by hand in the OTP box. After
    the code is entered the script clicks Next and waits for the
    page to reload itself with the domain mail as the default
    contact.
@@ -139,14 +147,17 @@ account — the batch never stops on that popup.
 | Node.js 20+ | Check with `node --version`. |
 | OpenVPN for Windows | Installed. If `openvpn` is not on your PATH, set `OPENVPN_BIN` in `.env` (e.g. `C:\Program Files\OpenVPN\bin\openvpn.exe`). |
 | Surfshark account | Manual OpenVPN configs (`.ovpn` files) — ALL of them, in `config\ovpn\`. |
-| Two Gmails | **Creation Gmail** (`CREATOR_GMAIL`, e.g. `your-creation@gmail.com`) — every account signs up with this SAME plain Gmail. **OTP inbox** (`FORWARD_GMAIL`, e.g. `your-otp-inbox@gmail.com`) — the domain mails forward their mail here. |
+| Creation Gmail | `CREATOR_GMAIL`, e.g. `your-creation@gmail.com` — every account signs up with this SAME plain Gmail, and signup OTPs are read from its inbox. |
+| HM Inbox mails | Domain mails are @hminbox.bond addresses, created and **Shared** on https://hminbox.bond/mails. Email-change codes are read from HM Inbox — no OTP Gmail needed. (Legacy: old-domain mails use the OTP inbox `FORWARD_GMAIL`.) |
 | Google Cloud project | Your own project with the Gmail API + a Desktop-app OAuth client (see below). |
 | `email.txt` | One domain mail per line, in this folder (gitignored, never committed). |
 
 ## Google Cloud setup
 
-The script reads signup and email-change OTPs straight from Gmail,
-so it needs a Google Cloud project of your own with Gmail access.
+The script reads signup OTPs straight from the creation Gmail, so
+it needs a Google Cloud project of your own with Gmail access.
+(Email-change OTPs for @hminbox.bond mails come from HM Inbox and
+need no Google setup at all.)
 Do this once — it takes about ten minutes.
 
 1. **Create a project.** Go to https://console.cloud.google.com,
@@ -160,11 +171,10 @@ Do this once — it takes about ten minutes.
    - **Publishing status: Testing.** In Testing, only the test
      users you add below can sign in — that is what you want.
 4. **Add test users.** On the same screen, under **Audience**,
-   add **both** Gmails as test users:
-   - your creation Gmail (`CREATOR_GMAIL`),
-   - your OTP-inbox Gmail (`FORWARD_GMAIL`).
-   
-   If either one is missing from this list, its sign-in fails.
+   add your creation Gmail (`CREATOR_GMAIL`) as a test user.
+   (Add the OTP-inbox Gmail `FORWARD_GMAIL` too only if you still
+   use old-domain mails.) If a Gmail is missing from this list,
+   its sign-in fails.
 5. **Create the OAuth client.** Go to **Clients** (or **APIs &
    Services > Credentials**) → **Create Credentials > OAuth
    client ID** → application type **Desktop app**. Copy the
@@ -195,9 +205,12 @@ On the webpage there are two connect buttons:
 - **Connect Creation Gmail** — starts OAuth for the creation
   Gmail (signup OTPs land in its own inbox). Token saved as
   `config/gmail-creator-token.json`.
-- **Connect OTP Inbox** — starts OAuth for the OTP inbox
-  (email-change OTPs land there). Token saved as
-  `config/gmail-otp-token.json`.
+- **Connect OTP Inbox** — legacy, only for old-domain mails:
+  starts OAuth for the OTP inbox (their email-change OTPs land
+  there). Token saved as `config/gmail-otp-token.json`.
+  @hminbox.bond mails need no connection — their codes come
+  from HM Inbox, as long as the address is **Shared** on
+  https://hminbox.bond/mails.
 
 Each opens Google's consent screen once. Sign in with the matching
 Gmail — it must be listed as a test user (step 4 above), or Google
@@ -249,7 +262,17 @@ Open http://127.0.0.1:8787 after `npm start`. The page binds to
 
 ## `email.txt` — the mail list
 
-One domain mail per line, in this folder. Blank lines are skipped,
+One domain mail per line, in this folder — now @hminbox.bond
+addresses from HM Inbox, e.g.:
+
+```
+muse1-xxxx@hminbox.bond
+muse2-xxxx@hminbox.bond
+```
+
+Each address must be created **and Shared** on
+https://hminbox.bond/mails before the run, or its email-change
+code cannot be read. Blank lines are skipped,
 duplicates are dropped, and a bad line stops the run before any
 browser opens (the file is read at Start and the error is shown on
 the page). The file is **gitignored** — it lives on the laptop
@@ -322,9 +345,12 @@ file-level:
   default). The `.env` values `CREATE_GAP_MIN_MS` /
   `CREATE_GAP_MAX_MS` (2–5 min) are only the fallback when the
   form sends no gap.
-- **Always the latest OTP** — Gmail fetches only accept codes
-  newer than the moment the code was requested, so a stale code
-  from an earlier attempt is never used.
+- **Always the latest OTP** — Gmail and HM Inbox fetches only
+  accept codes newer than the moment the code was requested, so
+  a stale code from an earlier attempt is never used. HM Inbox
+  reads are public only for **Shared** addresses (enforced by
+  its Firestore rules) — unshare an address and its codes stop
+  answering.
 - **Localhost only** — the webpage binds to 127.0.0.1. There is no
   login because only this laptop can reach it.
 
@@ -387,10 +413,13 @@ page looked like.
   one city at a time, and reloads after each switch. Let it work
   through the list; if every country fails, stop the run and try
   again later.
-- **The email-change code does not arrive.** The code is sent to
-  the domain mail, which must forward to the OTP inbox
-  (`FORWARD_GMAIL`). Check that forwarding is set up for that
-  domain mail, and that the OTP inbox is connected on the webpage.
+- **The email-change code does not arrive.** For an
+  @hminbox.bond mail, check the address is created **and Shared**
+  on https://hminbox.bond/mails — an unshared address's mail is
+  never readable, and the log says so (HTTP 403 hint). Also check
+  https://hminbox.bond/otp shows the code for that address. For
+  an old-domain mail, check forwarding to the OTP inbox
+  (`FORWARD_GMAIL`) and that it is connected on the webpage.
   The script polls for up to 120 seconds before giving up on that
   account (it is saved as `created_needs_email_change` and retried
   on the next run).
@@ -406,7 +435,8 @@ batch, the runner owns the mail list, the engine owns the browser.
 email.txt ──> runner (batch, gaps, skip logic)
                  └─> creator (Playwright: signup → waitlist → mail change → removal)
                         ├─> vpn (OpenVPN: connect, rotate cities)
-                        ├─> gmail / otp (Gmail API: fetch OTP codes)
+                        ├─> gmail / otp (Gmail API: signup OTP codes)
+                        ├─> hminbox (HM Inbox Firestore: domain-mail OTP codes)
                         └─> results (data/results.json)
 ```
 
@@ -420,7 +450,8 @@ email.txt ──> runner (batch, gaps, skip logic)
 | `lib/runner.js` | The batch runner: reads `email.txt`, skips `created` rows, applies the inter-account gap, drives the engine per mail. |
 | `lib/vpn.js` | OpenVPN: city-level rotation, up to 3 server files per city, failed cities remembered for the run, `--disable-dco`. |
 | `lib/gmail.js` | Gmail API: OAuth consent URL, code exchange, token storage (`config/gmail-<which>-token.json`, mode `0600`), read-only scope. |
-| `lib/otp.js` | OTP fetch + selection: newest code only, Muse-only filter. |
+| `lib/otp.js` | OTP selection: newest code only, Muse-only filter, poll wait. |
+| `lib/hminbox.js` | HM Inbox OTP fetch: Firestore REST query for @hminbox.bond domain mails (Shared addresses only). |
 | `lib/results.js` | `data/results.json`: one row per mail, atomic writes, merge by mail. |
 | `lib/emaillist.js` | `email.txt` reader: blank lines skipped, duplicates dropped, bad lines fail fast. |
 | `lib/url.js` | Page classifier: activation view, waitlist, disclosure, verification-URL trimming. |
@@ -431,7 +462,7 @@ email.txt ──> runner (batch, gaps, skip logic)
 ### Environment variables
 
 Every variable the code reads is documented in
-[`.env.example`](.env.example) — 23 in total, including three
+[`.env.example`](.env.example) — 24 in total, including three
 optional path overrides (`CREATOR_EMAIL_LIST_FILE`,
 `CREATOR_GMAIL_VARIANTS_FILE`, `CREATOR_RESULTS_FILE`, used
 mainly by the tests). If you add a variable the code reads, add
@@ -443,12 +474,12 @@ it there too, with a placeholder value — never a real one.
 npm test
 ```
 
-251 unit tests for the pure logic (URL trimming, location
+260 unit tests for the pure logic (URL trimming, location
 rotation, OTP parsing/selection, `createdAt` handling, output
 JSON shape, the `email.txt` list reader, the Settings /
 Accounts Center steps, the "can't create" popup path, and the
 batch runner's skip-on-rerun). The browser parts are mocked out —
-no Chromium or network needed. All 251 must pass before a PR is
+no Chromium or network needed. All 260 must pass before a PR is
 opened (1 is skipped by design when no real `.ovpn` files are
 present; see [CONTRIBUTING.md](CONTRIBUTING.md)).
 

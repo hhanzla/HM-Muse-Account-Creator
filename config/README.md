@@ -8,11 +8,12 @@ What goes here (on the laptop only):
   alone has dozens of cities). The script rotates across cities,
   tries several servers per city when the tunnel fails, and remembers
   which cities failed for the whole run.
-- `gmail-otp-token.json` — created automatically when you connect
-  the OTP inbox on the webpage (OAuth consent). It is the token for
-  the inbox in `FORWARD_GMAIL` (the Gmail the muse-mails forward
-  to); the script reads signup OTPs from that inbox. The file name
-  is generic on purpose — no Gmail address in it.
+- `gmail-creator-token.json` — created automatically when you
+  connect the creation Gmail on the webpage (OAuth consent); the
+  script reads signup OTPs from that inbox.
+- `gmail-otp-token.json` — legacy, old-domain mails only. Domain
+  mails are @hminbox.bond now and their email-change OTPs are read
+  from HM Inbox (hminbox.bond) — no token file for that.
 
 ## VPN countries
 
